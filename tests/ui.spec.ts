@@ -28,10 +28,10 @@ test.describe("College Info Chatbot UI", () => {
     await page.click('button[type="submit"]');
     await page.waitForURL("**/");
 
-    // 3. Verify model selector is removed (only topic filter select exists)
+    // 3. Verify model and topic selectors are removed
     await expect(page.locator("text=Free OpenRouter Model")).toHaveCount(0);
-    await expect(page.locator('select[aria-label="Filter by college topic"]')).toBeVisible();
-    await expect(page.locator("select")).toHaveCount(1);
+    await expect(page.locator('select[aria-label="Filter by college topic"]')).toHaveCount(0);
+    await expect(page.locator("select")).toHaveCount(0);
 
     // 4. Verify student cannot see Owner Admin Dashboard link and /admin redirects to /
     await expect(page.locator("text=Owner Admin Dashboard")).toHaveCount(0);
@@ -54,7 +54,7 @@ test.describe("College Info Chatbot UI", () => {
     });
     await expect(page.locator("aside ul li")).toHaveCount(1, { timeout: 25000 });
     await page.screenshot({
-      path: "C:/Users/SAI SHARAAN/.gemini/antigravity-cli/brain/707eb9f0-00cd-4111-8303-d573804b4efd/scratch/ui-fixed-desktop.png",
+      path: "test-results/ui-fixed-desktop.png",
       fullPage: true,
     });
 
@@ -65,7 +65,7 @@ test.describe("College Info Chatbot UI", () => {
       await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)
     ).toBeTruthy();
     await page.screenshot({
-      path: "C:/Users/SAI SHARAAN/.gemini/antigravity-cli/brain/707eb9f0-00cd-4111-8303-d573804b4efd/scratch/ui-fixed-mobile.png",
+      path: "test-results/ui-fixed-mobile.png",
       fullPage: true,
     });
 
@@ -74,7 +74,7 @@ test.describe("College Info Chatbot UI", () => {
     await expect(page.getByRole("button", { name: "Close navigation" })).toBeVisible();
     await page.waitForTimeout(250);
     await page.screenshot({
-      path: "C:/Users/SAI SHARAAN/.gemini/antigravity-cli/brain/707eb9f0-00cd-4111-8303-d573804b4efd/scratch/ui-fixed-mobile-drawer.png",
+      path: "test-results/ui-fixed-mobile-drawer.png",
       fullPage: true,
     });
     await page.getByRole("button", { name: "Close navigation" }).click();

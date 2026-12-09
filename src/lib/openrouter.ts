@@ -6,7 +6,7 @@ export interface FreeModelOption {
 
 export const DEFAULT_PRIMARY_MODEL = "nvidia/nemotron-3.5-super-vl:free";
 
-const FAST_FREE_FALLBACK_CHAIN = [
+export const FAST_FREE_FALLBACK_CHAIN = [
   "nvidia/nemotron-3.5-super-vl:free",
   "nvidia/nemotron-3.5-lightning:free",
   "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
@@ -33,6 +33,35 @@ interface OpenRouterRawModel {
   };
 }
 
+/**
+ * Validates that a model identifier is strictly restricted to the server-approved
+ * free model allowlist, preventing clients from invoking arbitrary paid models.
+ */
+export function isAllowedFreeModel(model: string): boolean {
+  const normalized = model.trim();
+  if (!normalized || normalized.length > 120) return false;
+  if (KNOWN_FAST_MODELS.has(normalized)) return true;
+
+  const configuredDefault = process.env.OPENROUTER_DEFAULT_MODEL?.trim();
+  if (
+    configuredDefault &&
+    normalized === configuredDefault &&
+    (configuredDefault === "openrouter/free" || configuredDefault.endsWith(":free"))
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+export function resolveDefaultFreeModel(): string {
+  const configured = process.env.OPENROUTER_DEFAULT_MODEL?.trim();
+  if (configured && isAllowedFreeModel(configured)) {
+    return configured;
+  }
+  return DEFAULT_PRIMARY_MODEL;
+}
+
 export async function fetchFreeModels(): Promise<FreeModelOption[]> {
   try {
     const res = await fetch("https://openrouter.ai/api/v1/models", {
@@ -51,7 +80,7 @@ export async function fetchFreeModels(): Promise<FreeModelOption[]> {
 
     const freeModels = models
       .filter((m) => {
-        if (!m.id || m.id === "openrouter/free") return false;
+        if (!m.id || m.id === "openrouter/free" || m.id === DEFAULT_PRIMARY_MODEL) return false;
         const isZeroCost = m.pricing?.prompt === "0" && m.pricing?.completion === "0";
         return m.id.endsWith(":free") || isZeroCost;
       })
@@ -78,9 +107,11 @@ export class OpenRouterConfigError extends Error {}
 export async function requestOpenRouterStream({
   model,
   messages,
+  signal,
 }: {
   model: string;
   messages: ChatTurnMessage[];
+  signal?: AbortSignal;
 }): Promise<{ response: Response; usedModel: string }> {
   const apiKey = (process.env.OPENROUTER_API_KEY ?? "").trim();
   if (!apiKey || apiKey.includes("REPLACE_WITH")) {
@@ -89,18 +120,25 @@ export async function requestOpenRouterStream({
     );
   }
 
-  const chosenModel =
-    model?.trim() || process.env.OPENROUTER_DEFAULT_MODEL?.trim() || DEFAULT_PRIMARY_MODEL;
+  const chosenModel = isAllowedFreeModel(model) ? model.trim() : resolveDefaultFreeModel();
   const siteUrl = process.env.APP_SITE_URL || "http://localhost:3000";
-  const collegeName = process.env.COLLEGE_NAME || "Jain University of Engineering, Kanakapura";
+  const collegeName = process.env.COLLEGE_NAME || "Jain University of Engineering";
 
   const candidateModels = Array.from(new Set([chosenModel, ...FAST_FREE_FALLBACK_CHAIN]));
 
   const attemptModel = async (
     targetModel: string,
     includeReasoningDisable: boolean
-  ): Promise<Response> => {
+  ): Promise<Response | null> => {
     const controller = new AbortController();
+    const onExternalAbort = () => controller.abort();
+    if (signal) {
+      if (signal.aborted) {
+        throw new Error("Request aborted by client.");
+      }
+      signal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+
     const timeoutId = setTimeout(() => controller.abort(), UPSTREAM_TTFT_TIMEOUT_MS);
 
     try {
@@ -126,6 +164,7 @@ export async function requestOpenRouterStream({
 
       if (!response.ok || !response.body) {
         clearTimeout(timeoutId);
+        signal?.removeEventListener("abort", onExternalAbort);
         return response;
       }
 
@@ -133,14 +172,18 @@ export async function requestOpenRouterStream({
       const reader = response.body.getReader();
       const firstChunk = await reader.read();
       clearTimeout(timeoutId);
+      signal?.removeEventListener("abort", onExternalAbort);
+
+      // Treat an immediately empty 200 stream as a failed upstream so failover triggers
+      if (firstChunk.done) {
+        void reader.cancel().catch(() => {});
+        return null;
+      }
 
       const wrappedBody = new ReadableStream<Uint8Array>({
         start(streamController) {
-          if (!firstChunk.done && firstChunk.value) {
+          if (firstChunk.value) {
             streamController.enqueue(firstChunk.value);
-          }
-          if (firstChunk.done) {
-            streamController.close();
           }
         },
         async pull(streamController) {
@@ -169,6 +212,7 @@ export async function requestOpenRouterStream({
       });
     } catch (err) {
       clearTimeout(timeoutId);
+      signal?.removeEventListener("abort", onExternalAbort);
       throw err;
     }
   };
@@ -178,16 +222,27 @@ export async function requestOpenRouterStream({
   let lastError: unknown = null;
 
   for (let i = 0; i < candidateModels.length; i++) {
+    if (signal?.aborted) {
+      throw new Error("Request aborted by client.");
+    }
+
     const targetModel = candidateModels[i];
     const hasMoreFallbacks = i < candidateModels.length - 1;
 
     try {
       let response = await attemptModel(targetModel, true);
 
-      // Only retry without `reasoning` on custom user-chosen models if a mandatory-reasoning endpoint returns 400
-      if (!response.ok && response.status === 400 && !KNOWN_FAST_MODELS.has(targetModel)) {
+      // Retry without `reasoning` if a configured default free model requires reasoning
+      if (response && !response.ok && response.status === 400 && !KNOWN_FAST_MODELS.has(targetModel)) {
         void response.body?.cancel().catch(() => {});
         response = await attemptModel(targetModel, false);
+      }
+
+      if (!response) {
+        lastModel = targetModel;
+        lastError = new Error(`Model ${targetModel} returned an empty response stream.`);
+        if (hasMoreFallbacks) continue;
+        break;
       }
 
       if (response.ok) {
@@ -206,6 +261,9 @@ export async function requestOpenRouterStream({
     } catch (err) {
       lastError = err;
       lastModel = targetModel;
+      if (signal?.aborted) {
+        throw err;
+      }
       if (hasMoreFallbacks) {
         continue;
       }

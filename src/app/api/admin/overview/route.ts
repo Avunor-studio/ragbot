@@ -24,13 +24,17 @@ export async function GET() {
       .select("id, user_id, title, model, created_at, updated_at")
       .order("updated_at", { ascending: false })
       .limit(20),
-    supabase
-      .from("knowledge_documents")
-      .select("category, is_published"),
+    supabase.from("knowledge_documents").select("category, is_published"),
   ]);
 
-  if (statsRes.error) {
-    return NextResponse.json({ error: statsRes.error.message }, { status: 500 });
+  if (statsRes.error || studentsRes.error || sessionsRes.error || docsRes.error) {
+    console.error("[api/admin/overview] query errors:", {
+      stats: statsRes.error?.message,
+      students: studentsRes.error?.message,
+      sessions: sessionsRes.error?.message,
+      docs: docsRes.error?.message,
+    });
+    return NextResponse.json({ error: "Failed to load admin overview." }, { status: 500 });
   }
 
   const categoryBreakdown: Record<string, number> = {};

@@ -1,11 +1,20 @@
 import { NextResponse } from "next/server";
 import { getAuthenticatedContext } from "@/lib/auth-guard";
+import { KNOWLEDGE_CATEGORIES } from "@/lib/constants";
 import {
-  DEFAULT_PRIMARY_MODEL,
+  isAllowedFreeModel,
   OpenRouterConfigError,
   requestOpenRouterStream,
+  resolveDefaultFreeModel,
 } from "@/lib/openrouter";
 import { buildCollegeSystemPrompt, retrieveCollegeDocs, type RetrievedDoc } from "@/lib/rag";
+import { checkRateLimit } from "@/lib/rate-limit";
+import { isValidUuid, parseJsonObject } from "@/lib/security";
+
+const VALID_CATEGORIES = new Set<string>(KNOWLEDGE_CATEGORIES.map((c) => c.value));
+const MAX_MESSAGE_CHARS = 2000;
+const CHAT_RATE_LIMIT = 20;
+const CHAT_RATE_WINDOW_MS = 60_000;
 
 export async function POST(request: Request) {
   const { supabase, user } = await getAuthenticatedContext();
@@ -13,29 +22,54 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  let body: {
-    message?: string;
-    sessionId?: string | null;
-    model?: string;
-    category?: string;
-  };
-  try {
-    body = await request.json();
-  } catch {
+  const rate = checkRateLimit(`chat:${user.id}`, CHAT_RATE_LIMIT, CHAT_RATE_WINDOW_MS);
+  if (!rate.allowed) {
+    return NextResponse.json(
+      { error: "Too many messages sent. Please wait a moment before asking again." },
+      {
+        status: 429,
+        headers: { "Retry-After": String(rate.retryAfterSeconds) },
+      }
+    );
+  }
+
+  const body = await parseJsonObject(request);
+  if (!body) {
     return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
   }
 
-  const message = body.message?.trim() ?? "";
-  const requestedModel =
-    body.model?.trim() || process.env.OPENROUTER_DEFAULT_MODEL?.trim() || DEFAULT_PRIMARY_MODEL;
-  const category = body.category?.trim() || undefined;
-
+  const message = typeof body.message === "string" ? body.message.trim() : "";
   if (!message) {
     return NextResponse.json({ error: "Message cannot be empty." }, { status: 400 });
   }
+  if (message.length > MAX_MESSAGE_CHARS) {
+    return NextResponse.json(
+      { error: `Message is too long (maximum ${MAX_MESSAGE_CHARS} characters).` },
+      { status: 400 }
+    );
+  }
 
-  const collegeName = process.env.COLLEGE_NAME || "Jain University of Engineering, Kanakapura";
-  const rawSessionId = body.sessionId?.trim() || "";
+  const rawModel = typeof body.model === "string" ? body.model.trim() : "";
+  if (rawModel && !isAllowedFreeModel(rawModel)) {
+    return NextResponse.json(
+      { error: "Requested model is not permitted." },
+      { status: 400 }
+    );
+  }
+  const requestedModel = rawModel || resolveDefaultFreeModel();
+
+  const rawCategory = typeof body.category === "string" ? body.category.trim() : "";
+  if (rawCategory && !VALID_CATEGORIES.has(rawCategory)) {
+    return NextResponse.json({ error: "Invalid college topic category." }, { status: 400 });
+  }
+  const category = rawCategory || undefined;
+
+  const rawSessionId = typeof body.sessionId === "string" ? body.sessionId.trim() : "";
+  if (rawSessionId && !isValidUuid(rawSessionId)) {
+    return NextResponse.json({ error: "Invalid chat session ID." }, { status: 400 });
+  }
+
+  const collegeName = process.env.COLLEGE_NAME || "Jain University of Engineering";
 
   let sessionId = "";
   let recentHistory: Array<{ role: "user" | "assistant"; content: string }> = [];
@@ -60,15 +94,20 @@ export async function POST(request: Request) {
       retrieveCollegeDocs(supabase, message, category),
     ]);
 
-    retrievedDocs = docs;
-
-    if (sessionRes.data) {
-      sessionId = sessionRes.data.id;
-      recentHistory = (historyRes.data ?? []).reverse().map((m) => ({
-        role: m.role as "user" | "assistant",
-        content: m.content,
-      }));
+    if (sessionRes.error) {
+      console.error("[api/chat] session lookup error:", sessionRes.error.message);
+      return NextResponse.json({ error: "Failed to load chat session." }, { status: 500 });
     }
+    if (!sessionRes.data) {
+      return NextResponse.json({ error: "Chat session not found." }, { status: 404 });
+    }
+
+    sessionId = sessionRes.data.id;
+    retrievedDocs = docs;
+    recentHistory = (historyRes.data ?? []).reverse().map((m) => ({
+      role: m.role as "user" | "assistant",
+      content: m.content,
+    }));
   } else {
     // Brand-new chat: skip history query completely and parallelize session creation + RAG retrieval
     const title = message.length > 56 ? `${message.slice(0, 56)}...` : message;
@@ -86,35 +125,12 @@ export async function POST(request: Request) {
     ]);
 
     if (createdRes.error || !createdRes.data) {
-      return NextResponse.json(
-        { error: createdRes.error?.message || "Failed to create chat session." },
-        { status: 500 }
-      );
+      console.error("[api/chat] create session error:", createdRes.error?.message);
+      return NextResponse.json({ error: "Failed to create chat session." }, { status: 500 });
     }
 
     sessionId = createdRes.data.id;
     retrievedDocs = docs;
-  }
-
-  if (!sessionId) {
-    const title = message.length > 56 ? `${message.slice(0, 56)}...` : message;
-    const { data: created, error: createErr } = await supabase
-      .from("chat_sessions")
-      .insert({
-        user_id: user.id,
-        title,
-        model: requestedModel,
-      })
-      .select("id")
-      .single();
-
-    if (createErr || !created) {
-      return NextResponse.json(
-        { error: createErr?.message || "Failed to create chat session." },
-        { status: 500 }
-      );
-    }
-    sessionId = created.id;
   }
 
   const sources = retrievedDocs.map((d) => ({
@@ -143,6 +159,7 @@ export async function POST(request: Request) {
         ...recentHistory,
         { role: "user", content: message },
       ],
+      signal: request.signal,
     }).then(
       (value) => ({ ok: true as const, value }),
       (error: unknown) => ({ ok: false as const, error })
@@ -150,19 +167,24 @@ export async function POST(request: Request) {
   ]);
 
   if (userMsgResult.error) {
+    console.error("[api/chat] save user message error:", userMsgResult.error.message);
     if (llmSettled.ok) {
       void llmSettled.value.response.body?.cancel().catch(() => {});
     }
-    return NextResponse.json({ error: userMsgResult.error.message }, { status: 500 });
+    return NextResponse.json({ error: "Failed to save your message." }, { status: 500 });
   }
 
   if (!llmSettled.ok) {
     const err = llmSettled.error;
     if (err instanceof OpenRouterConfigError) {
-      return NextResponse.json({ error: err.message }, { status: 503 });
+      return NextResponse.json(
+        { error: "AI service is not configured on the server." },
+        { status: 503 }
+      );
     }
+    console.error("[api/chat] OpenRouter connection error:", err);
     return NextResponse.json(
-      { error: "Unable to connect to OpenRouter right now." },
+      { error: "Unable to connect to the AI service right now. Please try again shortly." },
       { status: 502 }
     );
   }
@@ -172,13 +194,14 @@ export async function POST(request: Request) {
 
   if (!upstreamRes.ok || !upstreamRes.body) {
     const errText = await upstreamRes.text().catch(() => "");
+    console.error(`[api/chat] OpenRouter error (${upstreamRes.status}):`, errText.slice(0, 300));
     const status = upstreamRes.status === 429 ? 429 : 502;
     return NextResponse.json(
       {
         error:
           status === 429
-            ? "OpenRouter free tier rate limit reached. Please wait a moment or switch to another free model."
-            : `OpenRouter error (${upstreamRes.status}): ${errText.slice(0, 200) || "Request failed"}`,
+            ? "AI service is currently busy due to rate limits. Please wait a moment and try again."
+            : "The AI service returned an error. Please try again shortly.",
       },
       { status }
     );
@@ -186,23 +209,57 @@ export async function POST(request: Request) {
 
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
-  const upstreamBody = upstreamRes.body;
+  const upstreamReader = upstreamRes.body.getReader();
 
   const stream = new ReadableStream({
     async start(controller) {
       const sendEvent = (payload: Record<string, unknown>) => {
-        controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+        try {
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+        } catch {
+          // Stream already closed/cancelled by client
+        }
       };
 
       sendEvent({ type: "meta", sessionId, usedModel, sources });
 
       let assistantContent = "";
       let buffer = "";
-      const reader = upstreamBody.getReader();
+      let hadStreamError = false;
+
+      const processLine = (rawLine: string) => {
+        const line = rawLine.trim();
+        if (!line || !line.startsWith("data:")) return;
+        const dataStr = line.slice(5).trim();
+        if (!dataStr || dataStr === "[DONE]") return;
+
+        try {
+          const parsed = JSON.parse(dataStr) as {
+            choices?: Array<{ delta?: { content?: string } }>;
+            error?: { message?: string };
+          };
+          if (parsed.error?.message) {
+            hadStreamError = true;
+            console.error("[api/chat] OpenRouter stream error:", parsed.error.message);
+            sendEvent({
+              type: "error",
+              message: "The AI service encountered an error while generating a response.",
+            });
+            return;
+          }
+          const delta = parsed.choices?.[0]?.delta?.content;
+          if (delta) {
+            assistantContent += delta;
+            sendEvent({ type: "delta", content: delta });
+          }
+        } catch {
+          // Ignore non-JSON keepalive comments or partial lines
+        }
+      };
 
       try {
         while (true) {
-          const { done, value } = await reader.read();
+          const { done, value } = await upstreamReader.read();
           if (done) break;
 
           buffer += decoder.decode(value, { stream: true });
@@ -210,36 +267,26 @@ export async function POST(request: Request) {
           buffer = lines.pop() ?? "";
 
           for (const rawLine of lines) {
-            const line = rawLine.trim();
-            if (!line || !line.startsWith("data:")) continue;
-            const dataStr = line.slice(5).trim();
-            if (dataStr === "[DONE]") continue;
-
-            try {
-              const parsed = JSON.parse(dataStr) as {
-                choices?: Array<{ delta?: { content?: string } }>;
-                error?: { message?: string };
-              };
-              if (parsed.error?.message) {
-                sendEvent({ type: "error", message: parsed.error.message });
-                continue;
-              }
-              const delta = parsed.choices?.[0]?.delta?.content;
-              if (delta) {
-                assistantContent += delta;
-                sendEvent({ type: "delta", content: delta });
-              }
-            } catch {
-              // Ignore non-JSON keepalive comments or partial lines
-            }
+            processLine(rawLine);
           }
         }
 
-        const finalText =
-          assistantContent.trim() ||
-          "I couldn't generate a response right now. Please try again or pick another free model.";
+        // Flush any remaining decoded bytes / trailing line without newline
+        buffer += decoder.decode();
+        if (buffer.trim()) {
+          processLine(buffer);
+        }
 
-        await Promise.all([
+        const trimmedContent = assistantContent.trim();
+        if (hadStreamError && !trimmedContent) {
+          return;
+        }
+
+        const finalText =
+          trimmedContent ||
+          "I couldn't generate a response right now. Please try again in a moment.";
+
+        const [insertRes, updateRes] = await Promise.all([
           supabase.from("chat_messages").insert({
             session_id: sessionId,
             user_id: user.id,
@@ -255,15 +302,32 @@ export async function POST(request: Request) {
             .eq("user_id", user.id),
         ]);
 
+        if (insertRes.error) {
+          console.error("[api/chat] save assistant message error:", insertRes.error.message);
+        }
+        if (updateRes.error) {
+          console.error("[api/chat] update session error:", updateRes.error.message);
+        }
+
         sendEvent({ type: "done", sessionId, usedModel });
-      } catch {
-        sendEvent({
-          type: "error",
-          message: "Stream interrupted while receiving response from OpenRouter.",
-        });
+      } catch (err) {
+        if (!request.signal.aborted) {
+          console.error("[api/chat] stream read error:", err);
+          sendEvent({
+            type: "error",
+            message: "Stream interrupted while receiving response. Please try again.",
+          });
+        }
       } finally {
-        controller.close();
+        try {
+          controller.close();
+        } catch {
+          // Already closed
+        }
       }
+    },
+    cancel() {
+      return upstreamReader.cancel().catch(() => {});
     },
   });
 
@@ -272,6 +336,7 @@ export async function POST(request: Request) {
       "Content-Type": "text/event-stream; charset=utf-8",
       "Cache-Control": "no-cache, no-transform",
       Connection: "keep-alive",
+      "X-Content-Type-Options": "nosniff",
     },
   });
 }

@@ -1,15 +1,9 @@
 import type { Metadata } from "next";
-import { Fraunces, JetBrains_Mono, Plus_Jakarta_Sans } from "next/font/google";
+import { Inter, JetBrains_Mono } from "next/font/google";
 import { MotionProvider } from "@/components/MotionProvider";
 import "./globals.css";
 
-const fraunces = Fraunces({
-  subsets: ["latin"],
-  variable: "--font-serif",
-  display: "swap",
-});
-
-const plusJakartaSans = Plus_Jakarta_Sans({
+const inter = Inter({
   subsets: ["latin"],
   variable: "--font-sans",
   display: "swap",
@@ -22,9 +16,9 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Jain University FET Kanakapura — Campus AI Assistant",
+  title: "Jain University of Engineering — Campus AI Assistant",
   description:
-    "Official college information AI chatbot for Jain University of Engineering, Kanakapura.",
+    "Official college information AI chatbot for Jain University of Engineering.",
 };
 
 export default function RootLayout({
@@ -35,9 +29,9 @@ export default function RootLayout({
   return (
     <html
       lang="en"
-      className={`${fraunces.variable} ${plusJakartaSans.variable} ${jetbrainsMono.variable}`}
+      className={`${inter.variable} ${jetbrainsMono.variable} dark`}
     >
-      <body className="min-h-screen bg-[#FAF6EF] text-[#231B15] antialiased selection:bg-[#F9EAE4] selection:text-[#231B15]">
+      <body className="min-h-dvh bg-[#212121] text-[#ECECEC] antialiased selection:bg-white/20 selection:text-[#FFFFFF]">
         <MotionProvider>{children}</MotionProvider>
       </body>
     </html>

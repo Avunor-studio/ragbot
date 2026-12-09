@@ -20,7 +20,7 @@ export const CATEGORY_LABELS: Record<string, string> = Object.fromEntries(
 export const STARTER_PROMPTS = [
   {
     title: "B.Tech Courses",
-    prompt: "What B.Tech and M.Tech programs are offered at the Kanakapura campus?",
+    prompt: "What B.Tech and M.Tech programs are offered at Jain University of Engineering?",
     category: "courses",
   },
   {

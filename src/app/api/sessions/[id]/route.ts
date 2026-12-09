@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getAuthenticatedContext } from "@/lib/auth-guard";
+import { isValidUuid } from "@/lib/security";
 
 export async function GET(
   _request: Request,
@@ -11,6 +12,10 @@ export async function GET(
   }
 
   const { id } = await context.params;
+  if (!isValidUuid(id)) {
+    return NextResponse.json({ error: "Invalid session ID." }, { status: 400 });
+  }
+
   const { data: session, error: sessionErr } = await supabase
     .from("chat_sessions")
     .select("id, title, model, created_at, updated_at")
@@ -18,7 +23,11 @@ export async function GET(
     .eq("user_id", user.id)
     .maybeSingle();
 
-  if (sessionErr || !session) {
+  if (sessionErr) {
+    console.error("[api/sessions/[id]] get session error:", sessionErr.message);
+    return NextResponse.json({ error: "Failed to load session." }, { status: 500 });
+  }
+  if (!session) {
     return NextResponse.json({ error: "Session not found" }, { status: 404 });
   }
 
@@ -30,7 +39,8 @@ export async function GET(
     .order("created_at", { ascending: true });
 
   if (msgErr) {
-    return NextResponse.json({ error: msgErr.message }, { status: 500 });
+    console.error("[api/sessions/[id]] get messages error:", msgErr.message);
+    return NextResponse.json({ error: "Failed to load messages." }, { status: 500 });
   }
 
   return NextResponse.json({ session, messages: messages ?? [] });
@@ -46,14 +56,24 @@ export async function DELETE(
   }
 
   const { id } = await context.params;
-  const { error } = await supabase
+  if (!isValidUuid(id)) {
+    return NextResponse.json({ error: "Invalid session ID." }, { status: 400 });
+  }
+
+  const { data, error } = await supabase
     .from("chat_sessions")
     .delete()
     .eq("id", id)
-    .eq("user_id", user.id);
+    .eq("user_id", user.id)
+    .select("id");
 
   if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    console.error("[api/sessions/[id]] delete error:", error.message);
+    return NextResponse.json({ error: "Failed to delete session." }, { status: 500 });
+  }
+
+  if (!data || data.length === 0) {
+    return NextResponse.json({ error: "Session not found" }, { status: 404 });
   }
 
   return NextResponse.json({ ok: true });

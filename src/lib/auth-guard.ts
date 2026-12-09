@@ -1,4 +1,7 @@
 import { createSupabaseServerClient } from "@/lib/supabase-server";
+import { isConfiguredOwnerEmail } from "@/lib/security";
+
+export { isConfiguredOwnerEmail };
 
 export type UserRole = "student" | "owner";
 
@@ -8,12 +11,6 @@ export interface AuthenticatedUser {
   fullName: string;
   studentId: string;
   role: UserRole;
-}
-
-export function isConfiguredOwnerEmail(email: string | undefined | null): boolean {
-  const ownerEmail = (process.env.OWNER_EMAIL ?? "").trim().toLowerCase();
-  if (!ownerEmail || !email) return false;
-  return email.trim().toLowerCase() === ownerEmail;
 }
 
 export async function getAuthenticatedContext(): Promise<{

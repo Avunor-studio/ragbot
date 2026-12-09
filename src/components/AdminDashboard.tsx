@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useState } from "react";
+import { FormEvent, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -8,6 +8,7 @@ import {
   BookOpen,
   Edit3,
   FileText,
+  Loader2,
   LogOut,
   MessageSquare,
   Plus,
@@ -16,10 +17,9 @@ import {
   Trash2,
   Users,
   X,
-  Loader2,
 } from "lucide-react";
-import { AnimatePresence, motion } from "motion/react";
 import type { AuthenticatedUser } from "@/lib/auth-guard";
+import { cn } from "@/lib/cn";
 import { CATEGORY_LABELS, KNOWLEDGE_CATEGORIES } from "@/lib/constants";
 
 export interface KnowledgeDoc {
@@ -77,6 +77,9 @@ export default function AdminDashboard({
   const [activeTab, setActiveTab] = useState<"knowledge" | "students">("knowledge");
   const [stats, setStats] = useState<AdminStats>(initialStats);
   const [docs, setDocs] = useState<KnowledgeDoc[]>(initialDocs);
+  const [students, setStudents] = useState<StudentRow[]>(initialStudents);
+  const [recentSessions, setRecentSessions] = useState<RecentSessionRow[]>(initialRecentSessions);
+  const [actionError, setActionError] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
   const [filterCategory, setFilterCategory] = useState("");
 
@@ -90,6 +93,37 @@ export default function AdminDashboard({
   const [isPublished, setIsPublished] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+
+  // Accessible AlertDialog state for destructive delete
+  const [deleteTarget, setDeleteTarget] = useState<KnowledgeDoc | null>(null);
+  const [deleting, setDeleting] = useState(false);
+
+  const titleInputRef = useRef<HTMLInputElement>(null);
+  const cancelDeleteRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (modalOpen) {
+      titleInputRef.current?.focus();
+    }
+  }, [modalOpen]);
+
+  useEffect(() => {
+    if (deleteTarget) {
+      cancelDeleteRef.current?.focus();
+    }
+  }, [deleteTarget]);
+
+  useEffect(() => {
+    if (!modalOpen && !deleteTarget) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        if (deleteTarget && !deleting) setDeleteTarget(null);
+        else if (modalOpen && !saving) setModalOpen(false);
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [modalOpen, deleteTarget, saving, deleting]);
 
   const filteredDocs = docs.filter((doc) => {
     const matchesCat = !filterCategory || doc.category === filterCategory;
@@ -125,17 +159,31 @@ export default function AdminDashboard({
   }
 
   async function refreshOverview() {
-    const [overviewRes, docsRes] = await Promise.all([
-      fetch("/api/admin/overview"),
-      fetch("/api/admin/knowledge"),
-    ]);
-    if (overviewRes.ok) {
-      const ov = (await overviewRes.json()) as { stats: AdminStats };
-      setStats(ov.stats);
-    }
-    if (docsRes.ok) {
-      const kd = (await docsRes.json()) as { documents: KnowledgeDoc[] };
-      setDocs(kd.documents);
+    try {
+      const [overviewRes, docsRes] = await Promise.all([
+        fetch("/api/admin/overview"),
+        fetch("/api/admin/knowledge"),
+      ]);
+      if (overviewRes.ok) {
+        const ov = (await overviewRes.json()) as {
+          stats: AdminStats;
+          students?: StudentRow[];
+          recentSessions?: RecentSessionRow[];
+        };
+        setStats(ov.stats);
+        if (ov.students) setStudents(ov.students);
+        if (ov.recentSessions) setRecentSessions(ov.recentSessions);
+      } else {
+        setActionError("Failed to refresh dashboard overview.");
+      }
+      if (docsRes.ok) {
+        const kd = (await docsRes.json()) as { documents: KnowledgeDoc[] };
+        setDocs(kd.documents);
+      } else {
+        setActionError("Failed to refresh knowledge documents.");
+      }
+    } catch {
+      setActionError("Network error while refreshing dashboard data.");
     }
   }
 
@@ -143,6 +191,7 @@ export default function AdminDashboard({
     e.preventDefault();
     setSaving(true);
     setError("");
+    setActionError("");
 
     try {
       const endpoint = editingDoc
@@ -156,7 +205,7 @@ export default function AdminDashboard({
         body: JSON.stringify({ title, category, sourceLabel, content, isPublished }),
       });
 
-      const data = (await res.json()) as { error?: string };
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
       if (!res.ok) {
         setError(data.error || "Failed to save document.");
         setSaving(false);
@@ -172,22 +221,44 @@ export default function AdminDashboard({
     }
   }
 
-  async function handleDeleteDoc(id: string) {
-    if (!confirm("Delete this college knowledge article?")) return;
-    const res = await fetch(`/api/admin/knowledge/${id}`, { method: "DELETE" });
-    if (res.ok) {
-      await refreshOverview();
+  async function confirmDeleteDoc() {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    setActionError("");
+    try {
+      const res = await fetch(`/api/admin/knowledge/${deleteTarget.id}`, { method: "DELETE" });
+      if (res.ok) {
+        setDeleteTarget(null);
+        await refreshOverview();
+      } else {
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        setActionError(data.error || "Failed to delete document.");
+        setDeleteTarget(null);
+      }
+    } catch {
+      setActionError("Network error while deleting document.");
+      setDeleteTarget(null);
+    } finally {
+      setDeleting(false);
     }
   }
 
   async function handleTogglePublish(doc: KnowledgeDoc) {
-    const res = await fetch(`/api/admin/knowledge/${doc.id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ isPublished: !doc.is_published }),
-    });
-    if (res.ok) {
-      await refreshOverview();
+    setActionError("");
+    try {
+      const res = await fetch(`/api/admin/knowledge/${doc.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ isPublished: !doc.is_published }),
+      });
+      if (res.ok) {
+        await refreshOverview();
+      } else {
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        setActionError(data.error || "Failed to update publish status.");
+      }
+    } catch {
+      setActionError("Network error while updating publish status.");
     }
   }
 
@@ -203,50 +274,38 @@ export default function AdminDashboard({
       value: stats.published_docs,
       suffix: `/ ${stats.total_docs} total`,
       icon: BookOpen,
-      iconWrap: "bg-[#F9EAE4] text-[#C2593F] border-[#C2593F]/20",
     },
     {
       label: "Registered Students",
       value: stats.total_students,
       icon: Users,
-      iconWrap: "bg-[#EEF5F0] text-[#3F6E58] border-[#3F6E58]/20",
     },
     {
       label: "Chat Sessions",
       value: stats.total_sessions,
       icon: MessageSquare,
-      iconWrap: "bg-[#FDF5E6] text-[#B87D24] border-[#D99B38]/25",
     },
     {
       label: "Messages Exchanged",
       value: stats.total_messages,
       icon: FileText,
-      iconWrap: "bg-[#F2EAE0] text-[#635447] border-[#E2D6C5]",
     },
   ];
 
   return (
-    <div className="relative min-h-screen bg-[#FAF6EF] text-[#231B15]">
-      <div
-        aria-hidden="true"
-        className="pointer-events-none fixed inset-0 bg-[radial-gradient(circle_at_10%_0%,rgba(217,155,56,0.10),transparent_42%),radial-gradient(circle_at_90%_10%,rgba(194,89,63,0.08),transparent_40%)]"
-      />
-
+    <div className="min-h-dvh bg-[#212121] text-[#ECECEC]">
       {/* Top Bar */}
-      <header className="sticky top-0 z-30 border-b border-[#E2D6C5] bg-[#F2EAE0]/90 backdrop-blur-md">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-4 sm:px-6">
-          <div className="flex min-w-0 items-center gap-3.5">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[#D99B38]/35 bg-[#FDF5E6] text-[#B87D24] shadow-[0_6px_16px_-8px_rgba(217,155,56,0.45)]">
-              <ShieldCheck className="h-5 w-5" />
+      <header className="sticky top-0 z-30 border-b border-white/10 bg-[#171717]">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-6">
+          <div className="flex min-w-0 items-center gap-3">
+            <div className="flex size-9 shrink-0 items-center justify-center rounded-full border border-white/10 bg-[#2F2F2F] text-[#FFFFFF]">
+              <ShieldCheck className="size-4.5" aria-hidden="true" />
             </div>
             <div className="min-w-0">
-              <h1
-                className="truncate text-base font-semibold tracking-tight text-[#231B15] sm:text-xl"
-                style={{ fontFamily: "var(--font-serif), Georgia, serif" }}
-              >
+              <h1 className="truncate text-base font-semibold text-balance text-[#FFFFFF] sm:text-lg">
                 Owner Admin Dashboard — {collegeName}
               </h1>
-              <p className="truncate text-xs text-[#635447]">
+              <p className="truncate text-xs text-[#8E8E8E]">
                 Signed in exclusively as Owner ({owner.email})
               </p>
             </div>
@@ -255,119 +314,120 @@ export default function AdminDashboard({
           <div className="flex items-center gap-2">
             <Link
               href="/"
-              className="inline-flex items-center gap-1.5 rounded-xl border border-[#E2D6C5] bg-[#FFFDF9] px-3.5 py-2 text-xs font-semibold text-[#231B15] shadow-[0_4px_12px_-6px_rgba(68,42,24,0.12)] transition hover:bg-[#EAE0D2]"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-[#2F2F2F] px-3 py-1.5 text-xs font-medium text-[#ECECEC] transition-colors duration-150 hover:bg-[#383838] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
             >
-              <ArrowLeft className="h-3.5 w-3.5 text-[#C2593F]" />
+              <ArrowLeft className="size-3.5" aria-hidden="true" />
               Back to Chat
             </Link>
-            <motion.button
+            <button
               type="button"
-              whileTap={{ scale: 0.97 }}
               onClick={() => void handleLogout()}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-[#E2D6C5] bg-[#FAF6EF] px-3.5 py-2 text-xs font-semibold text-[#635447] transition hover:bg-[#EAE0D2] hover:text-[#231B15]"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-transparent px-3 py-1.5 text-xs font-medium text-[#B4B4B4] transition-colors duration-150 hover:bg-[#2F2F2F] hover:text-[#ECECEC] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
             >
-              <LogOut className="h-3.5 w-3.5" />
+              <LogOut className="size-3.5" aria-hidden="true" />
               Sign Out
-            </motion.button>
+            </button>
           </div>
         </div>
       </header>
 
-      <main className="relative mx-auto max-w-7xl px-4 py-7 sm:px-6">
+      <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6">
+        {actionError && (
+          <div
+            role="alert"
+            className="mb-5 flex items-center justify-between rounded-xl border border-red-500/30 bg-red-950/50 px-4 py-2.5 text-xs text-red-200"
+          >
+            <span>{actionError}</span>
+            <button
+              type="button"
+              onClick={() => setActionError("")}
+              className="ml-3 font-medium text-red-100 underline hover:text-white"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
         {/* Metrics Cards */}
         <div className="mb-7 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          {statCards.map((card, index) => {
+          {statCards.map((card) => {
             const Icon = card.icon;
             return (
-              <motion.div
+              <div
                 key={card.label}
-                initial={{ opacity: 0, y: 12 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{
-                  duration: 0.35,
-                  delay: index * 0.06,
-                  ease: [0.22, 1, 0.36, 1],
-                }}
-                className="rounded-2xl border border-[#E2D6C5] bg-[#FFFDF9] p-5 shadow-[0_14px_34px_-18px_rgba(68,42,24,0.14)]"
+                className="rounded-2xl border border-white/10 bg-[#171717] p-5"
               >
                 <div className="flex items-center justify-between">
-                  <p className="text-xs font-semibold uppercase tracking-wider text-[#8C7B6B]">
-                    {card.label}
-                  </p>
-                  <span
-                    className={`flex h-8 w-8 items-center justify-center rounded-xl border ${card.iconWrap}`}
-                  >
-                    <Icon className="h-4 w-4" />
+                  <p className="text-xs font-medium text-[#8E8E8E]">{card.label}</p>
+                  <span className="flex size-8 items-center justify-center rounded-lg border border-white/10 bg-[#2F2F2F] text-[#FFFFFF]">
+                    <Icon className="size-4" aria-hidden="true" />
                   </span>
                 </div>
-                <p
-                  className="mt-3 text-3xl font-semibold text-[#231B15]"
-                  style={{ fontFamily: "var(--font-serif), Georgia, serif" }}
-                >
+                <p className="mt-3 text-3xl font-semibold tabular-nums text-[#FFFFFF]">
                   {card.value}{" "}
                   {card.suffix && (
-                    <span className="font-sans text-sm font-normal text-[#8C7B6B]">
-                      {card.suffix}
-                    </span>
+                    <span className="text-sm font-normal text-[#8E8E8E]">{card.suffix}</span>
                   )}
                 </p>
-              </motion.div>
+              </div>
             );
           })}
         </div>
 
         {/* Navigation Tabs */}
-        <div className="mb-6 flex flex-wrap items-center justify-between gap-3 border-b border-[#E2D6C5]">
-          <div className="flex gap-6">
+        <div className="mb-6 flex flex-wrap items-center justify-between gap-3 border-b border-white/10">
+          <div role="tablist" aria-label="Admin sections" className="flex gap-6">
             <button
               type="button"
+              role="tab"
+              aria-selected={activeTab === "knowledge"}
               onClick={() => setActiveTab("knowledge")}
-              className={`relative pb-3.5 text-sm font-semibold transition ${
+              className={cn(
+                "relative pb-3 text-sm font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40",
                 activeTab === "knowledge"
-                  ? "text-[#C2593F]"
-                  : "text-[#8C7B6B] hover:text-[#231B15]"
-              }`}
+                  ? "text-[#FFFFFF]"
+                  : "text-[#8E8E8E] hover:text-[#ECECEC]"
+              )}
             >
-              College Knowledge Base ({docs.length})
+              College Knowledge Base (<span className="tabular-nums">{docs.length}</span>)
               {activeTab === "knowledge" && (
-                <motion.span
-                  layoutId="admin-tab"
-                  transition={{ type: "spring", stiffness: 420, damping: 32 }}
-                  className="absolute inset-x-0 -bottom-px h-0.5 rounded-full bg-[#C2593F]"
+                <span
+                  aria-hidden="true"
+                  className="absolute inset-x-0 -bottom-px h-0.5 bg-[#FFFFFF]"
                 />
               )}
             </button>
             <button
               type="button"
+              role="tab"
+              aria-selected={activeTab === "students"}
               onClick={() => setActiveTab("students")}
-              className={`relative pb-3.5 text-sm font-semibold transition ${
+              className={cn(
+                "relative pb-3 text-sm font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40",
                 activeTab === "students"
-                  ? "text-[#C2593F]"
-                  : "text-[#8C7B6B] hover:text-[#231B15]"
-              }`}
+                  ? "text-[#FFFFFF]"
+                  : "text-[#8E8E8E] hover:text-[#ECECEC]"
+              )}
             >
               Students &amp; Chat Activity
               {activeTab === "students" && (
-                <motion.span
-                  layoutId="admin-tab"
-                  transition={{ type: "spring", stiffness: 420, damping: 32 }}
-                  className="absolute inset-x-0 -bottom-px h-0.5 rounded-full bg-[#C2593F]"
+                <span
+                  aria-hidden="true"
+                  className="absolute inset-x-0 -bottom-px h-0.5 bg-[#FFFFFF]"
                 />
               )}
             </button>
           </div>
 
           {activeTab === "knowledge" && (
-            <motion.button
+            <button
               type="button"
-              whileHover={{ y: -1 }}
-              whileTap={{ scale: 0.97 }}
               onClick={openCreateModal}
-              className="mb-2.5 inline-flex items-center gap-1.5 rounded-xl bg-[#C2593F] px-4 py-2 text-xs font-semibold text-[#FFFDF9] shadow-[0_8px_20px_-8px_rgba(194,89,63,0.6)] transition hover:bg-[#A84831]"
+              className="mb-2 inline-flex items-center gap-1.5 rounded-full bg-[#FFFFFF] px-4 py-1.5 text-xs font-semibold text-[#0D0D0D] transition-colors duration-150 hover:bg-[#E5E5E5] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
             >
-              <Plus className="h-4 w-4" />
+              <Plus className="size-4" aria-hidden="true" />
               Add College Info
-            </motion.button>
+            </button>
           )}
         </div>
 
@@ -376,24 +436,31 @@ export default function AdminDashboard({
             {/* Search & Filter */}
             <div className="flex flex-col gap-3 sm:flex-row">
               <div className="relative flex-1">
-                <Search className="pointer-events-none absolute left-3.5 top-3 h-4 w-4 text-[#8C7B6B]" />
+                <Search
+                  className="pointer-events-none absolute left-3.5 top-3 size-4 text-[#FFFFFF]"
+                  aria-hidden="true"
+                />
                 <input
                   type="text"
+                  aria-label="Search college knowledge articles"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder="Search college docs by title, content, or source..."
-                  className="w-full rounded-xl border border-[#E2D6C5] bg-[#FFFDF9] py-2.5 pl-10 pr-3.5 text-sm text-[#231B15] placeholder:text-[#8C7B6B] outline-none transition focus:border-[#C2593F] focus:ring-3 focus:ring-[#C2593F]/20"
+                  className="w-full rounded-xl border border-white/10 bg-[#2F2F2F] py-2.5 pl-10 pr-3.5 text-sm text-[#ECECEC] placeholder:text-[#8E8E8E] outline-none transition-colors duration-150 focus:border-white/30"
                 />
               </div>
 
               <select
+                aria-label="Filter knowledge articles by category"
                 value={filterCategory}
                 onChange={(e) => setFilterCategory(e.target.value)}
-                className="rounded-xl border border-[#E2D6C5] bg-[#FFFDF9] px-3.5 py-2.5 text-sm text-[#231B15] outline-none transition focus:border-[#C2593F] focus:ring-3 focus:ring-[#C2593F]/20"
+                className="rounded-xl border border-white/10 bg-[#2F2F2F] px-3.5 py-2.5 text-sm text-[#ECECEC] outline-none transition-colors duration-150 focus:border-white/30"
               >
-                <option value="">All Categories</option>
+                <option value="" className="bg-[#2F2F2F]">
+                  All Categories
+                </option>
                 {KNOWLEDGE_CATEGORIES.map((c) => (
-                  <option key={c.value} value={c.value}>
+                  <option key={c.value} value={c.value} className="bg-[#2F2F2F]">
                     {c.label}
                   </option>
                 ))}
@@ -402,62 +469,87 @@ export default function AdminDashboard({
 
             {/* Docs Grid */}
             {filteredDocs.length === 0 ? (
-              <div className="rounded-2xl border border-[#E2D6C5] bg-[#FFFDF9] p-10 text-center">
-                <p className="text-sm font-medium text-[#635447]">
+              <div className="flex flex-col items-center justify-center rounded-2xl border border-white/10 bg-[#171717] p-10 text-center">
+                <p className="text-sm text-pretty text-[#B4B4B4]">
                   No knowledge articles match your current filter.
                 </p>
+                {searchQuery || filterCategory ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchQuery("");
+                      setFilterCategory("");
+                    }}
+                    className="mt-4 rounded-full border border-white/15 bg-[#2F2F2F] px-4 py-1.5 text-xs font-medium text-[#ECECEC] transition-colors duration-150 hover:bg-[#383838]"
+                  >
+                    Clear filters
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={openCreateModal}
+                    className="mt-4 rounded-full bg-[#FFFFFF] px-4 py-1.5 text-xs font-semibold text-[#0D0D0D] transition-colors duration-150 hover:bg-[#E5E5E5]"
+                  >
+                    Add your first article
+                  </button>
+                )}
               </div>
             ) : (
               <div className="grid gap-4 md:grid-cols-2">
                 {filteredDocs.map((doc) => (
                   <div
                     key={doc.id}
-                    className="flex flex-col justify-between rounded-2xl border border-[#E2D6C5] bg-[#FFFDF9] p-5 shadow-[0_10px_28px_-18px_rgba(68,42,24,0.14)] transition hover:border-[#D4C3AE]"
+                    className="flex flex-col justify-between rounded-2xl border border-white/10 bg-[#171717] p-5 transition-colors duration-150 hover:border-white/20"
                   >
                     <div>
                       <div className="mb-2.5 flex items-start justify-between gap-2">
                         <div>
-                          <span className="inline-block rounded-md border border-[#C2593F]/15 bg-[#F9EAE4] px-2.5 py-0.5 text-[11px] font-semibold text-[#C2593F]">
+                          <span className="inline-block rounded-md border border-white/10 bg-[#2F2F2F] px-2.5 py-0.5 text-xs font-medium text-[#B4B4B4]">
                             {CATEGORY_LABELS[doc.category] || doc.category}
                           </span>
-                          <h3 className="mt-2 text-sm font-bold text-[#231B15]">{doc.title}</h3>
+                          <h3 className="mt-2 text-sm font-semibold text-balance text-[#FFFFFF]">
+                            {doc.title}
+                          </h3>
                         </div>
 
                         <button
                           type="button"
                           onClick={() => void handleTogglePublish(doc)}
-                          className={`shrink-0 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition ${
+                          className={cn(
+                            "shrink-0 rounded-full border px-2.5 py-0.5 text-xs font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40",
                             doc.is_published
-                              ? "border-[#3F6E58]/25 bg-[#EEF5F0] text-[#3F6E58] hover:bg-[#E1EFE5]"
-                              : "border-[#E2D6C5] bg-[#F2EAE0] text-[#635447] hover:bg-[#EAE0D2]"
-                          }`}
+                              ? "border-white/25 bg-[#2F2F2F] text-[#FFFFFF] hover:bg-[#383838]"
+                              : "border-white/10 bg-[#212121] text-[#8E8E8E] hover:bg-[#2F2F2F]"
+                          )}
                         >
                           {doc.is_published ? "Published" : "Draft"}
                         </button>
                       </div>
 
-                      <p className="line-clamp-4 text-xs leading-relaxed text-[#635447]">
+                      <p className="line-clamp-4 text-xs leading-relaxed text-pretty text-[#B4B4B4]">
                         {doc.content}
                       </p>
                     </div>
 
-                    <div className="mt-4 flex items-center justify-between border-t border-[#F2EAE0] pt-3 text-xs text-[#8C7B6B]">
-                      <span>Source: {doc.source_label}</span>
-                      <div className="flex items-center gap-1.5">
+                    <div className="mt-4 flex items-center justify-between border-t border-white/10 pt-3 text-xs text-[#8E8E8E]">
+                      <span className="truncate">Source: {doc.source_label}</span>
+                      <div className="flex shrink-0 items-center gap-1">
                         <button
                           type="button"
                           onClick={() => openEditModal(doc)}
-                          className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 font-medium text-[#635447] transition hover:bg-[#F2EAE0] hover:text-[#C2593F]"
+                          aria-label={`Edit ${doc.title}`}
+                          className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 font-medium text-[#ECECEC] transition-colors duration-150 hover:bg-[#2F2F2F] hover:text-[#FFFFFF] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
                         >
-                          <Edit3 className="h-3.5 w-3.5" />
+                          <Edit3 className="size-3.5 text-[#FFFFFF]" aria-hidden="true" />
                           Edit
                         </button>
                         <button
                           type="button"
-                          onClick={() => void handleDeleteDoc(doc.id)}
-                          className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 font-medium text-[#635447] transition hover:bg-[#F9EAE4] hover:text-[#A84831]"
+                          onClick={() => setDeleteTarget(doc)}
+                          aria-label={`Delete ${doc.title}`}
+                          className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 font-medium text-[#ECECEC] transition-colors duration-150 hover:bg-red-950/50 hover:text-red-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
                         >
-                          <Trash2 className="h-3.5 w-3.5" />
+                          <Trash2 className="size-3.5 text-[#FFFFFF]" aria-hidden="true" />
                           Delete
                         </button>
                       </div>
@@ -470,38 +562,36 @@ export default function AdminDashboard({
         ) : (
           <div className="grid gap-6 lg:grid-cols-2">
             {/* Registered Students */}
-            <div className="rounded-2xl border border-[#E2D6C5] bg-[#FFFDF9] p-5 shadow-[0_14px_34px_-18px_rgba(68,42,24,0.14)]">
-              <h2
-                className="mb-3.5 text-base font-semibold text-[#231B15]"
-                style={{ fontFamily: "var(--font-serif), Georgia, serif" }}
-              >
-                Registered Accounts ({initialStudents.length})
+            <div className="rounded-2xl border border-white/10 bg-[#171717] p-5">
+              <h2 className="mb-3.5 text-base font-semibold text-balance text-[#FFFFFF]">
+                Registered Accounts (<span className="tabular-nums">{students.length}</span>)
               </h2>
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs">
                   <thead>
-                    <tr className="border-b border-[#E2D6C5] text-[#8C7B6B]">
-                      <th className="pb-2.5 font-semibold">Name</th>
-                      <th className="pb-2.5 font-semibold">Student ID</th>
-                      <th className="pb-2.5 font-semibold">Email</th>
-                      <th className="pb-2.5 font-semibold">Role</th>
+                    <tr className="border-b border-white/10 text-[#8E8E8E]">
+                      <th className="pb-2.5 font-medium">Name</th>
+                      <th className="pb-2.5 font-medium">Student ID</th>
+                      <th className="pb-2.5 font-medium">Email</th>
+                      <th className="pb-2.5 font-medium">Role</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[#F2EAE0]">
-                    {initialStudents.map((st) => (
+                  <tbody className="divide-y divide-white/[0.06]">
+                    {students.map((st) => (
                       <tr key={st.id}>
-                        <td className="py-2.5 font-medium text-[#231B15]">
+                        <td className="py-2.5 font-medium text-[#ECECEC]">
                           {st.full_name || "—"}
                         </td>
-                        <td className="py-2.5 text-[#635447]">{st.student_id || "—"}</td>
-                        <td className="py-2.5 text-[#635447]">{st.email}</td>
+                        <td className="py-2.5 text-[#B4B4B4]">{st.student_id || "—"}</td>
+                        <td className="py-2.5 text-[#B4B4B4]">{st.email}</td>
                         <td className="py-2.5">
                           <span
-                            className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
+                            className={cn(
+                              "rounded-md border px-2 py-0.5 text-xs font-medium",
                               st.role === "owner"
-                                ? "border-[#D99B38]/30 bg-[#FDF5E6] text-[#9A6518]"
-                                : "border-[#E2D6C5] bg-[#F2EAE0] text-[#635447]"
-                            }`}
+                                ? "border-white/25 bg-[#2F2F2F] text-[#FFFFFF]"
+                                : "border-white/10 bg-[#212121] text-[#B4B4B4]"
+                            )}
                           >
                             {st.role}
                           </span>
@@ -514,21 +604,18 @@ export default function AdminDashboard({
             </div>
 
             {/* Recent Chat Sessions */}
-            <div className="rounded-2xl border border-[#E2D6C5] bg-[#FFFDF9] p-5 shadow-[0_14px_34px_-18px_rgba(68,42,24,0.14)]">
-              <h2
-                className="mb-3.5 text-base font-semibold text-[#231B15]"
-                style={{ fontFamily: "var(--font-serif), Georgia, serif" }}
-              >
+            <div className="rounded-2xl border border-white/10 bg-[#171717] p-5">
+              <h2 className="mb-3.5 text-base font-semibold text-balance text-[#FFFFFF]">
                 Recent Student Queries
               </h2>
-              {initialRecentSessions.length === 0 ? (
-                <p className="text-xs text-[#8C7B6B]">No chat sessions recorded yet.</p>
+              {recentSessions.length === 0 ? (
+                <p className="text-xs text-[#8E8E8E]">No chat sessions recorded yet.</p>
               ) : (
-                <ul className="divide-y divide-[#F2EAE0] text-xs">
-                  {initialRecentSessions.map((sess) => (
+                <ul className="divide-y divide-white/[0.06] text-xs">
+                  {recentSessions.map((sess) => (
                     <li key={sess.id} className="flex items-center justify-between py-2.5">
-                      <span className="truncate pr-3 font-medium text-[#231B15]">{sess.title}</span>
-                      <span className="shrink-0 rounded-md border border-[#E2D6C5] bg-[#F2EAE0] px-2 py-0.5 text-[11px] text-[#635447]">
+                      <span className="truncate pr-3 font-medium text-[#ECECEC]">{sess.title}</span>
+                      <span className="shrink-0 rounded-md border border-white/10 bg-[#2F2F2F] px-2 py-0.5 text-xs text-[#B4B4B4]">
                         {sess.model}
                       </span>
                     </li>
@@ -540,139 +627,197 @@ export default function AdminDashboard({
         )}
       </main>
 
-      {/* Create / Edit Modal */}
-      <AnimatePresence>
-        {modalOpen && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.2 }}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-[#231B15]/45 p-4 backdrop-blur-xs"
-          >
-            <motion.div
-              initial={{ opacity: 0, scale: 0.96, y: 12 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.96, y: 12 }}
-              transition={{ type: "spring", stiffness: 360, damping: 28 }}
-              className="w-full max-w-lg rounded-3xl border border-[#E2D6C5] bg-[#FFFDF9] p-6 shadow-[0_24px_64px_-20px_rgba(35,27,21,0.35)]"
-            >
-              <div className="mb-4 flex items-center justify-between">
-                <h2
-                  className="text-lg font-semibold text-[#231B15]"
-                  style={{ fontFamily: "var(--font-serif), Georgia, serif" }}
+      {/* Create / Edit Dialog */}
+      {modalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="article-modal-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+        >
+          <div className="w-full max-w-lg rounded-2xl border border-white/15 bg-[#171717] p-6 shadow-2xl">
+            <div className="mb-4 flex items-center justify-between">
+              <h2
+                id="article-modal-title"
+                className="text-lg font-semibold text-balance text-[#FFFFFF]"
+              >
+                {editingDoc ? "Edit College Knowledge Article" : "Add College Knowledge Article"}
+              </h2>
+              <button
+                type="button"
+                aria-label="Close modal"
+                onClick={() => setModalOpen(false)}
+                className="rounded-lg p-1.5 text-[#FFFFFF] transition-colors duration-150 hover:bg-[#2F2F2F] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
+              >
+                <X className="size-5" aria-hidden="true" />
+              </button>
+            </div>
+
+            {error && (
+              <div
+                role="alert"
+                className="mb-3 rounded-xl border border-red-500/30 bg-red-950/50 px-3.5 py-2 text-xs text-red-200"
+              >
+                {error}
+              </div>
+            )}
+
+            <form onSubmit={handleSaveDoc} className="space-y-4">
+              <div>
+                <label
+                  htmlFor="doc-title"
+                  className="mb-1.5 block text-xs font-medium text-[#B4B4B4]"
                 >
-                  {editingDoc ? "Edit College Knowledge Article" : "Add College Knowledge Article"}
-                </h2>
+                  Title
+                </label>
+                <input
+                  ref={titleInputRef}
+                  id="doc-title"
+                  type="text"
+                  required
+                  maxLength={200}
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  placeholder="e.g. Semester 2 Exam Timetable Notice"
+                  className="w-full rounded-xl border border-white/15 bg-[#212121] px-3.5 py-2 text-sm text-[#ECECEC] placeholder:text-[#8E8E8E] outline-none transition-colors duration-150 focus:border-white/40"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label
+                    htmlFor="doc-category"
+                    className="mb-1.5 block text-xs font-medium text-[#B4B4B4]"
+                  >
+                    Category
+                  </label>
+                  <select
+                    id="doc-category"
+                    value={category}
+                    onChange={(e) => setCategory(e.target.value)}
+                    className="w-full rounded-xl border border-white/15 bg-[#212121] px-3.5 py-2 text-sm text-[#ECECEC] outline-none transition-colors duration-150 focus:border-white/40"
+                  >
+                    {KNOWLEDGE_CATEGORIES.map((c) => (
+                      <option key={c.value} value={c.value} className="bg-[#212121]">
+                        {c.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="doc-source"
+                    className="mb-1.5 block text-xs font-medium text-[#B4B4B4]"
+                  >
+                    Source Label
+                  </label>
+                  <input
+                    id="doc-source"
+                    type="text"
+                    maxLength={150}
+                    value={sourceLabel}
+                    onChange={(e) => setSourceLabel(e.target.value)}
+                    placeholder="e.g. Admissions Office"
+                    className="w-full rounded-xl border border-white/15 bg-[#212121] px-3.5 py-2 text-sm text-[#ECECEC] placeholder:text-[#8E8E8E] outline-none transition-colors duration-150 focus:border-white/40"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="doc-content"
+                  className="mb-1.5 block text-xs font-medium text-[#B4B4B4]"
+                >
+                  Content (Details the AI Chatbot will use)
+                </label>
+                <textarea
+                  id="doc-content"
+                  rows={6}
+                  required
+                  maxLength={20000}
+                  value={content}
+                  onChange={(e) => setContent(e.target.value)}
+                  placeholder="Write accurate, detailed college information here..."
+                  className="w-full rounded-xl border border-white/15 bg-[#212121] px-3.5 py-2.5 text-sm text-[#ECECEC] placeholder:text-[#8E8E8E] outline-none transition-colors duration-150 focus:border-white/40"
+                />
+              </div>
+
+              <label className="flex items-center gap-2.5 text-xs font-medium text-[#B4B4B4]">
+                <input
+                  type="checkbox"
+                  checked={isPublished}
+                  onChange={(e) => setIsPublished(e.target.checked)}
+                  className="size-4 rounded border-white/20 bg-[#212121] accent-[#FFFFFF]"
+                />
+                Published (visible to chatbot RAG retrieval)
+              </label>
+
+              <div className="flex justify-end gap-2.5 border-t border-white/10 pt-4">
                 <button
                   type="button"
                   onClick={() => setModalOpen(false)}
-                  className="rounded-lg p-1.5 text-[#8C7B6B] transition hover:bg-[#F2EAE0] hover:text-[#231B15]"
+                  className="rounded-full border border-white/15 bg-transparent px-4 py-2 text-xs font-medium text-[#ECECEC] transition-colors duration-150 hover:bg-[#2F2F2F]"
                 >
-                  <X className="h-5 w-5" />
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="inline-flex items-center gap-1.5 rounded-full bg-[#FFFFFF] px-4 py-2 text-xs font-semibold text-[#0D0D0D] transition-colors duration-150 hover:bg-[#E5E5E5] disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {saving && <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />}
+                  {saving ? "Saving..." : editingDoc ? "Update Article" : "Publish Article"}
                 </button>
               </div>
+            </form>
+          </div>
+        </div>
+      )}
 
-              {error && (
-                <div className="mb-3 rounded-xl border border-[#C2593F]/30 bg-[#F9EAE4] px-3.5 py-2 text-xs text-[#8F3520]">
-                  {error}
-                </div>
-              )}
-
-              <form onSubmit={handleSaveDoc} className="space-y-4">
-                <div>
-                  <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-[#635447]">
-                    Title
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={title}
-                    onChange={(e) => setTitle(e.target.value)}
-                    placeholder="e.g. Semester 2 Exam Timetable Notice"
-                    className="w-full rounded-xl border border-[#E2D6C5] bg-[#FAF6EF]/65 px-3.5 py-2 text-sm text-[#231B15] placeholder:text-[#8C7B6B]/75 outline-none transition focus:border-[#C2593F] focus:bg-[#FFFDF9] focus:ring-3 focus:ring-[#C2593F]/20"
-                  />
-                </div>
-
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-[#635447]">
-                      Category
-                    </label>
-                    <select
-                      value={category}
-                      onChange={(e) => setCategory(e.target.value)}
-                      className="w-full rounded-xl border border-[#E2D6C5] bg-[#FAF6EF]/65 px-3 py-2 text-sm text-[#231B15] outline-none transition focus:border-[#C2593F] focus:bg-[#FFFDF9] focus:ring-3 focus:ring-[#C2593F]/20"
-                    >
-                      {KNOWLEDGE_CATEGORIES.map((c) => (
-                        <option key={c.value} value={c.value}>
-                          {c.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-[#635447]">
-                      Source Label
-                    </label>
-                    <input
-                      type="text"
-                      value={sourceLabel}
-                      onChange={(e) => setSourceLabel(e.target.value)}
-                      placeholder="e.g. Admissions Office"
-                      className="w-full rounded-xl border border-[#E2D6C5] bg-[#FAF6EF]/65 px-3.5 py-2 text-sm text-[#231B15] placeholder:text-[#8C7B6B]/75 outline-none transition focus:border-[#C2593F] focus:bg-[#FFFDF9] focus:ring-3 focus:ring-[#C2593F]/20"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-[#635447]">
-                    Content (Details the AI Chatbot will use)
-                  </label>
-                  <textarea
-                    rows={6}
-                    required
-                    value={content}
-                    onChange={(e) => setContent(e.target.value)}
-                    placeholder="Write accurate, detailed college information here..."
-                    className="w-full rounded-xl border border-[#E2D6C5] bg-[#FAF6EF]/65 px-3.5 py-2.5 text-sm text-[#231B15] placeholder:text-[#8C7B6B]/75 outline-none transition focus:border-[#C2593F] focus:bg-[#FFFDF9] focus:ring-3 focus:ring-[#C2593F]/20"
-                  />
-                </div>
-
-                <label className="flex items-center gap-2.5 text-xs font-medium text-[#635447]">
-                  <input
-                    type="checkbox"
-                    checked={isPublished}
-                    onChange={(e) => setIsPublished(e.target.checked)}
-                    className="h-4 w-4 rounded border-[#E2D6C5] accent-[#C2593F]"
-                  />
-                  Published (visible to chatbot RAG retrieval)
-                </label>
-
-                <div className="flex justify-end gap-2.5 border-t border-[#F2EAE0] pt-4">
-                  <button
-                    type="button"
-                    onClick={() => setModalOpen(false)}
-                    className="rounded-xl border border-[#E2D6C5] bg-[#FAF6EF] px-4 py-2 text-xs font-semibold text-[#635447] transition hover:bg-[#EAE0D2]"
-                  >
-                    Cancel
-                  </button>
-                  <motion.button
-                    type="submit"
-                    disabled={saving}
-                    whileTap={saving ? undefined : { scale: 0.97 }}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#C2593F] px-4 py-2 text-xs font-semibold text-[#FFFDF9] shadow-[0_8px_18px_-8px_rgba(194,89,63,0.6)] transition hover:bg-[#A84831] disabled:cursor-not-allowed disabled:opacity-60"
-                  >
-                    {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                    {saving ? "Saving..." : editingDoc ? "Update Article" : "Publish Article"}
-                  </motion.button>
-                </div>
-              </form>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+      {/* Destructive Action AlertDialog */}
+      {deleteTarget && (
+        <div
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="delete-dialog-title"
+          aria-describedby="delete-dialog-desc"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+        >
+          <div className="w-full max-w-sm rounded-2xl border border-white/15 bg-[#171717] p-6 shadow-2xl">
+            <h2
+              id="delete-dialog-title"
+              className="text-base font-semibold text-balance text-[#FFFFFF]"
+            >
+              Delete college knowledge article?
+            </h2>
+            <p id="delete-dialog-desc" className="mt-2 text-xs leading-relaxed text-pretty text-[#B4B4B4]">
+              &ldquo;{deleteTarget.title}&rdquo; will be permanently removed from the knowledge base
+              and can no longer be cited by the chatbot.
+            </p>
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                ref={cancelDeleteRef}
+                type="button"
+                disabled={deleting}
+                onClick={() => setDeleteTarget(null)}
+                className="rounded-full border border-white/15 px-4 py-2 text-xs font-medium text-[#ECECEC] transition-colors duration-150 hover:bg-[#2F2F2F]"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => void confirmDeleteDoc()}
+                className="inline-flex items-center gap-1.5 rounded-full bg-red-600 px-4 py-2 text-xs font-semibold text-white transition-colors duration-150 hover:bg-red-500 disabled:opacity-50"
+              >
+                {deleting && <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />}
+                {deleting ? "Deleting..." : "Delete"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

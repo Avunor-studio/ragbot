@@ -1,48 +1,33 @@
 @import "tailwindcss";
 
 :root {
-  color-scheme: light;
-  --bg-parchment: #FAF6EF;
-  --bg-ivory: #FFFDF9;
-  --bg-linen: #F2EAE0;
-  --bg-sand: #EAE0D2;
-  --border-sand: #E2D6C5;
-  --ink-espresso: #231B15;
-  --ink-walnut: #635447;
-  --ink-taupe: #8C7B6B;
-  --accent-terracotta: #C2593F;
-  --accent-terracotta-hover: #A84831;
-  --accent-terracotta-soft: #F9EAE4;
-  --accent-ochre: #D99B38;
-  --accent-sage: #3F6E58;
+  color-scheme: dark;
+  --gpt-main: #212121;
+  --gpt-sidebar: #171717;
+  --gpt-surface: #2F2F2F;
+  --gpt-surface-hover: #383838;
+  --gpt-border: rgba(255, 255, 255, 0.1);
+  --gpt-text: #ECECEC;
+  --gpt-text-secondary: #B4B4B4;
+  --gpt-text-muted: #8E8E8E;
+  --gpt-accent: #FFFFFF;
+  --gpt-accent-hover: #E5E5E5;
 }
 
 body {
   font-family: var(--font-sans), ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont,
     "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  background-color: var(--bg-parchment);
-  color: var(--ink-espresso);
-}
-
-.font-display {
-  font-family: var(--font-serif), Georgia, serif;
+  background-color: var(--gpt-main);
+  color: var(--gpt-text);
 }
 
 .font-mono-code {
   font-family: var(--font-mono), ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
-.warm-ambient-canvas {
-  background-color: var(--bg-parchment);
-  background-image:
-    radial-gradient(62% 52% at 14% 8%, rgba(217, 155, 56, 0.11) 0%, rgba(217, 155, 56, 0) 70%),
-    radial-gradient(55% 48% at 88% 12%, rgba(194, 89, 63, 0.08) 0%, rgba(194, 89, 63, 0) 72%),
-    radial-gradient(60% 50% at 50% 100%, rgba(234, 224, 210, 0.55) 0%, rgba(250, 246, 239, 0) 75%);
-}
-
-/* Warm Editorial Markdown Prose */
+/* ChatGPT-style Markdown Prose */
 .markdown-body {
-  color: var(--ink-espresso);
+  color: var(--gpt-text);
   line-height: 1.7;
   font-size: 0.95rem;
 }
@@ -67,30 +52,28 @@ body {
 .markdown-body h2,
 .markdown-body h3,
 .markdown-body h4 {
-  font-family: var(--font-serif), Georgia, serif;
-  color: var(--ink-espresso);
+  color: #FFFFFF;
   font-weight: 600;
-  line-height: 1.3;
-  letter-spacing: -0.01em;
-  margin-top: 1.15rem;
+  line-height: 1.35;
+  margin-top: 1.25rem;
   margin-bottom: 0.5rem;
 }
 
 .markdown-body h1 {
-  font-size: 1.3rem;
+  font-size: 1.28rem;
 }
 
 .markdown-body h2 {
-  font-size: 1.15rem;
+  font-size: 1.14rem;
 }
 
 .markdown-body h3 {
-  font-size: 1.03rem;
+  font-size: 1.02rem;
 }
 
 .markdown-body ul,
 .markdown-body ol {
-  margin: 0.55rem 0 0.85rem 1.3rem;
+  margin: 0.5rem 0 0.9rem 1.35rem;
 }
 
 .markdown-body ul {
@@ -107,40 +90,40 @@ body {
 }
 
 .markdown-body li::marker {
-  color: var(--accent-terracotta);
-  font-weight: 600;
+  color: var(--gpt-text-muted);
+  font-weight: 500;
 }
 
 .markdown-body strong {
-  font-weight: 650;
-  color: #8F3A26;
+  font-weight: 600;
+  color: #FFFFFF;
 }
 
 .markdown-body em {
-  color: var(--ink-walnut);
+  color: var(--gpt-text-secondary);
 }
 
 .markdown-body a {
-  color: var(--accent-terracotta);
+  color: #FFFFFF;
   text-decoration: underline;
-  text-decoration-color: rgba(194, 89, 63, 0.38);
+  text-decoration-color: rgba(255, 255, 255, 0.45);
   text-underline-offset: 3px;
   font-weight: 500;
   transition: color 150ms ease, text-decoration-color 150ms ease;
 }
 
 .markdown-body a:hover {
-  color: var(--accent-terracotta-hover);
-  text-decoration-color: var(--accent-terracotta-hover);
+  color: #ECECEC;
+  text-decoration-color: #FFFFFF;
 }
 
 .markdown-body blockquote {
   margin: 0.85rem 0;
-  padding: 0.55rem 0.95rem;
-  border-left: 3px solid var(--accent-terracotta);
-  background-color: var(--bg-linen);
+  padding: 0.5rem 0.95rem;
+  border-left: 3px solid #424242;
+  background-color: rgba(255, 255, 255, 0.03);
   border-radius: 0 0.5rem 0.5rem 0;
-  color: var(--ink-walnut);
+  color: var(--gpt-text-secondary);
 }
 
 .markdown-body blockquote p:last-child {
@@ -149,19 +132,19 @@ body {
 
 .markdown-body code {
   font-family: var(--font-mono), ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 0.86em;
-  background-color: var(--bg-linen);
-  color: var(--ink-espresso);
-  border: 1px solid var(--border-sand);
+  font-size: 0.85em;
+  background-color: #2F2F2F;
+  color: #ECECEC;
+  border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 0.375rem;
   padding: 0.12rem 0.36rem;
 }
 
 .markdown-body pre {
   margin: 0.85rem 0;
-  padding: 0.85rem 1rem;
-  background-color: var(--bg-linen);
-  border: 1px solid var(--border-sand);
+  padding: 0.9rem 1rem;
+  background-color: #0D0D0D;
+  border: 1px solid rgba(255, 255, 255, 0.1);
   border-radius: 0.75rem;
   overflow-x: auto;
 }
@@ -172,12 +155,13 @@ body {
   padding: 0;
   font-size: 0.85rem;
   line-height: 1.6;
+  color: #ECECEC;
 }
 
 .markdown-body hr {
   margin: 1rem 0;
   border: 0;
-  border-top: 1px solid var(--border-sand);
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
 }
 
 .markdown-body table {
@@ -185,33 +169,33 @@ body {
   margin: 0.85rem 0;
   border-collapse: collapse;
   font-size: 0.88rem;
-  background-color: var(--bg-ivory);
-  border: 1px solid var(--border-sand);
-  border-radius: 0.65rem;
+  background-color: #1A1A1A;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 0.5rem;
   overflow: hidden;
 }
 
 .markdown-body th,
 .markdown-body td {
   padding: 0.55rem 0.75rem;
-  border: 1px solid var(--border-sand);
+  border: 1px solid rgba(255, 255, 255, 0.1);
   text-align: left;
 }
 
 .markdown-body th {
-  background-color: var(--bg-linen);
-  color: var(--ink-espresso);
+  background-color: #2A2A2A;
+  color: #FFFFFF;
   font-weight: 600;
 }
 
 .markdown-body tr:nth-child(even) td {
-  background-color: rgba(242, 234, 224, 0.32);
+  background-color: rgba(255, 255, 255, 0.02);
 }
 
-/* Subtle Warm Scrollbars */
+/* ChatGPT Subtle Dark Scrollbars */
 * {
   scrollbar-width: thin;
-  scrollbar-color: #D7C8B4 transparent;
+  scrollbar-color: #424242 transparent;
 }
 
 ::-webkit-scrollbar {
@@ -224,12 +208,12 @@ body {
 }
 
 ::-webkit-scrollbar-thumb {
-  background-color: #D7C8B4;
+  background-color: #424242;
   border-radius: 9999px;
   border: 2px solid transparent;
   background-clip: content-box;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background-color: #BFA98E;
+  background-color: #5C5C5C;
 }

@@ -15,7 +15,8 @@ export async function GET() {
     .limit(40);
 
   if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    console.error("[api/sessions] list error:", error.message);
+    return NextResponse.json({ error: "Failed to fetch chat sessions." }, { status: 500 });
   }
 
   return NextResponse.json({ sessions: data ?? [] });

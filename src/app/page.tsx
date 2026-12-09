@@ -17,7 +17,7 @@ export default async function HomePage() {
     .order("updated_at", { ascending: false })
     .limit(40);
 
-  const collegeName = process.env.COLLEGE_NAME || "Jain University of Engineering, Kanakapura";
+  const collegeName = process.env.COLLEGE_NAME || "Jain University of Engineering";
 
   return (
     <ChatWorkspace

@@ -11,13 +11,13 @@ A secure, full-stack College Information AI Chatbot built with **Next.js (App Ro
 
 ## Setup
 
-1. Copy `.env.example` to `.env.local` and fill in your `OPENROUTER_API_KEY` from [openrouter.ai/keys](https://openrouter.ai/keys):
+1. Copy `.env.example` to `.env.local` and fill in your Supabase credentials and `OPENROUTER_API_KEY` from [openrouter.ai/keys](https://openrouter.ai/keys):
    ```env
-   SUPABASE_URL=https://cptrxvcvbgtbqtfkjpvh.supabase.co
-   SUPABASE_ANON_KEY=...
-   OPENROUTER_API_KEY=sk-or-v1-...
+   SUPABASE_URL=https://your-project-ref.supabase.co
+   SUPABASE_ANON_KEY=your-supabase-anon-key
+   OPENROUTER_API_KEY=sk-or-v1-your-openrouter-api-key
    OPENROUTER_DEFAULT_MODEL=openrouter/free
-   OWNER_EMAIL=sreesaisharaan50@gmail.com
+   OWNER_EMAIL=owner@example.com
    APP_SITE_URL=http://localhost:3000
    COLLEGE_NAME=Jain University of Engineering, Kanakapura
    ```

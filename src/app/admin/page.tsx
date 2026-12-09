@@ -47,7 +47,7 @@ export default async function AdminPage() {
     published_docs: 0,
   };
 
-  const collegeName = process.env.COLLEGE_NAME || "Jain University of Engineering, Kanakapura";
+  const collegeName = process.env.COLLEGE_NAME || "Jain University of Engineering";
 
   return (
     <AdminDashboard

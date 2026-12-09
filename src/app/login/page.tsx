@@ -3,8 +3,7 @@
 import { FormEvent, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { GraduationCap, Lock, Mail, Loader2 } from "lucide-react";
-import { AnimatePresence, motion } from "motion/react";
+import { GraduationCap, Loader2, Lock, Mail } from "lucide-react";
 
 export default function LoginPage() {
   const router = useRouter();
@@ -24,7 +23,7 @@ export default function LoginPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email, password }),
       });
-      const data = (await res.json()) as { error?: string };
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
 
       if (!res.ok) {
         setError(data.error || "Sign in failed.");
@@ -41,111 +40,107 @@ export default function LoginPage() {
   }
 
   return (
-    <div className="relative flex min-h-screen items-center justify-center overflow-hidden bg-[#FAF6EF] px-4 py-12 text-[#231B15]">
-      {/* Subtle sunlit campus ambient radial glows */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_15%_15%,rgba(217,155,56,0.14),transparent_48%),radial-gradient(circle_at_85%_85%,rgba(194,89,63,0.12),transparent_48%)]"
-      />
-
-      <motion.div
-        initial={{ opacity: 0, y: 16 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.42, ease: [0.22, 1, 0.36, 1] }}
-        className="relative w-full max-w-md rounded-3xl border border-[#E2D6C5] bg-[#FFFDF9] p-7 shadow-[0_18px_50px_-20px_rgba(68,42,24,0.16)] sm:p-9"
-      >
+    <div className="flex min-h-dvh items-center justify-center bg-[#212121] px-4 py-12 text-[#ECECEC]">
+      <div className="w-full max-w-md rounded-2xl border border-white/10 bg-[#171717] p-7 shadow-lg sm:p-9">
         <div className="mb-7 flex flex-col items-center text-center">
-          <div className="mb-4 flex h-13 w-13 items-center justify-center rounded-2xl border border-[#C2593F]/20 bg-[#F9EAE4] text-[#C2593F] shadow-[0_8px_20px_-8px_rgba(194,89,63,0.35)]">
-            <GraduationCap className="h-6 w-6" />
+          <div className="mb-4 flex size-12 items-center justify-center rounded-full border border-white/10 bg-[#2F2F2F] text-[#FFFFFF]">
+            <GraduationCap className="size-6" aria-hidden="true" />
           </div>
-          <span className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#C2593F]">
-            Kanakapura Campus Portal
-          </span>
-          <h1
-            className="mt-1.5 text-2xl font-semibold tracking-tight text-[#231B15]"
-            style={{ fontFamily: "var(--font-serif), Georgia, serif" }}
-          >
+          <p className="text-xs font-medium text-[#B4B4B4]">Campus Portal</p>
+          <h1 className="mt-1.5 text-2xl font-semibold text-balance text-[#FFFFFF]">
             Jain University of Engineering
           </h1>
-          <p className="mt-1 text-sm font-medium text-[#635447]">
-            Campus Helpdesk AI Assistant
-          </p>
-          <p className="mt-2 text-xs leading-relaxed text-[#8C7B6B]">
-            Sign in with your student or campus account to access college info
+          <p className="mt-1 text-sm text-pretty text-[#B4B4B4]">Campus Helpdesk AI Assistant</p>
+          <p className="mt-2 text-xs text-pretty text-[#8E8E8E]">
+            Sign in with your student or campus account to continue
           </p>
         </div>
 
-        <AnimatePresence initial={false}>
-          {error && (
-            <motion.div
-              initial={{ opacity: 0, y: -6 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -6 }}
-              transition={{ duration: 0.2 }}
-              className="mb-5 rounded-xl border border-[#C2593F]/30 bg-[#F9EAE4] px-3.5 py-2.5 text-sm text-[#8F3520]"
-            >
-              {error}
-            </motion.div>
-          )}
-        </AnimatePresence>
+        {error && (
+          <div
+            role="alert"
+            id="login-error"
+            className="mb-5 rounded-xl border border-red-500/30 bg-red-950/50 px-3.5 py-2.5 text-sm text-red-200"
+          >
+            {error}
+          </div>
+        )}
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-[#635447]">
-              Email Address
+            <label
+              htmlFor="login-email"
+              className="mb-1.5 block text-xs font-medium text-[#B4B4B4]"
+            >
+              Email address
             </label>
             <div className="relative">
-              <Mail className="pointer-events-none absolute left-3.5 top-3 h-4 w-4 text-[#8C7B6B]" />
+              <Mail
+                className="pointer-events-none absolute left-3.5 top-3 size-4 text-[#FFFFFF]"
+                aria-hidden="true"
+              />
               <input
+                id="login-email"
                 type="email"
                 required
+                maxLength={254}
+                aria-invalid={error ? true : undefined}
+                aria-describedby={error ? "login-error" : undefined}
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="student@jainuniversity.ac.in"
-                className="w-full rounded-xl border border-[#E2D6C5] bg-[#FAF6EF]/65 py-2.5 pl-10 pr-3.5 text-sm text-[#231B15] placeholder:text-[#8C7B6B]/75 outline-none transition focus:border-[#C2593F] focus:bg-[#FFFDF9] focus:ring-3 focus:ring-[#C2593F]/20"
+                className="w-full rounded-xl border border-white/15 bg-[#212121] py-2.5 pl-10 pr-3.5 text-sm text-[#ECECEC] placeholder:text-[#8E8E8E] outline-none transition-colors duration-150 focus:border-white/40 focus:bg-[#2A2A2A]"
               />
             </div>
           </div>
 
           <div>
-            <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-[#635447]">
+            <label
+              htmlFor="login-password"
+              className="mb-1.5 block text-xs font-medium text-[#B4B4B4]"
+            >
               Password
             </label>
             <div className="relative">
-              <Lock className="pointer-events-none absolute left-3.5 top-3 h-4 w-4 text-[#8C7B6B]" />
+              <Lock
+                className="pointer-events-none absolute left-3.5 top-3 size-4 text-[#FFFFFF]"
+                aria-hidden="true"
+              />
               <input
+                id="login-password"
                 type="password"
                 required
+                maxLength={128}
+                aria-invalid={error ? true : undefined}
+                aria-describedby={error ? "login-error" : undefined}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="Enter your password"
-                className="w-full rounded-xl border border-[#E2D6C5] bg-[#FAF6EF]/65 py-2.5 pl-10 pr-3.5 text-sm text-[#231B15] placeholder:text-[#8C7B6B]/75 outline-none transition focus:border-[#C2593F] focus:bg-[#FFFDF9] focus:ring-3 focus:ring-[#C2593F]/20"
+                className="w-full rounded-xl border border-white/15 bg-[#212121] py-2.5 pl-10 pr-3.5 text-sm text-[#ECECEC] placeholder:text-[#8E8E8E] outline-none transition-colors duration-150 focus:border-white/40 focus:bg-[#2A2A2A]"
               />
             </div>
           </div>
 
-          <motion.button
+          <button
             type="submit"
             disabled={loading}
-            whileHover={loading ? undefined : { y: -1 }}
-            whileTap={loading ? undefined : { scale: 0.98 }}
-            className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl bg-[#C2593F] px-4 py-2.5 text-sm font-semibold text-[#FFFDF9] shadow-[0_10px_24px_-10px_rgba(194,89,63,0.65)] transition hover:bg-[#A84831] disabled:cursor-not-allowed disabled:opacity-60"
+            className="mt-2 flex w-full items-center justify-center gap-2 rounded-full bg-[#FFFFFF] px-4 py-2.5 text-sm font-semibold text-[#0D0D0D] transition-colors duration-150 hover:bg-[#E5E5E5] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 disabled:cursor-not-allowed disabled:opacity-50"
           >
-            {loading && <Loader2 className="h-4 w-4 animate-spin" />}
-            {loading ? "Signing in..." : "Sign In"}
-          </motion.button>
+            {loading && <Loader2 className="size-4 animate-spin" aria-hidden="true" />}
+            {loading ? "Signing in..." : "Continue"}
+          </button>
         </form>
 
-        <p className="mt-6 border-t border-[#F2EAE0] pt-5 text-center text-sm text-[#635447]">
+        <p className="mt-6 border-t border-white/10 pt-5 text-center text-sm text-[#B4B4B4]">
           New student?{" "}
           <Link
             href="/signup"
-            className="font-semibold text-[#C2593F] underline decoration-[#C2593F]/35 underline-offset-4 transition hover:text-[#A84831]"
+            className="font-medium text-[#FFFFFF] underline underline-offset-4 transition-colors duration-150 hover:text-[#B4B4B4]"
           >
             Create a student account
           </Link>
         </p>
-      </motion.div>
+      </div>
     </div>
   );
 }
