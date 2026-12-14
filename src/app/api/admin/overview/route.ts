@@ -12,11 +12,11 @@ export async function GET() {
 
   const { supabase } = ctx;
 
-  const [statsRes, studentsRes, sessionsRes, docsRes] = await Promise.all([
+  const [statsRes, studentsRes, sessionsRes, docsRes, gapsRes] = await Promise.all([
     supabase.rpc("get_admin_stats"),
     supabase
       .from("profiles")
-      .select("id, email, full_name, student_id, role, created_at")
+      .select("id, email, full_name, student_id, role, department, academic_year, created_at")
       .order("created_at", { ascending: false })
       .limit(50),
     supabase
@@ -25,6 +25,14 @@ export async function GET() {
       .order("updated_at", { ascending: false })
       .limit(20),
     supabase.from("knowledge_documents").select("category, is_published"),
+    supabase
+      .from("knowledge_gaps")
+      .select(
+        "id, query_text, rewritten_query, category_guess, best_score, source_reason, hit_count, status, resolved_doc_id, created_at, updated_at"
+      )
+      .order("hit_count", { ascending: false })
+      .order("updated_at", { ascending: false })
+      .limit(50),
   ]);
 
   if (statsRes.error || studentsRes.error || sessionsRes.error || docsRes.error) {
@@ -47,5 +55,6 @@ export async function GET() {
     categoryBreakdown,
     students: studentsRes.data ?? [],
     recentSessions: sessionsRes.data ?? [],
+    gaps: gapsRes.data ?? [],
   });
 }

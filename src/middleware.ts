@@ -8,12 +8,22 @@ export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
   const isAuthPage = pathname === "/login" || pathname === "/signup";
   const isApiRoute = pathname.startsWith("/api/");
+  const isWebhookRoute = pathname.startsWith("/api/integrations/");
   const isAdminPage = pathname === "/admin" || pathname.startsWith("/admin/");
   const isAdminApi = pathname.startsWith("/api/admin");
 
-  // Defense-in-depth CSRF protection on state-changing API requests
-  if (isApiRoute && MUTATING_METHODS.has(request.method) && !verifySameOrigin(request)) {
-    return NextResponse.json({ error: "Forbidden: cross-origin request blocked." }, { status: 403 });
+  // Defense-in-depth CSRF protection on browser state-changing API requests
+  // (Server-to-server webhooks verify cryptographic secret headers inside their own handlers)
+  if (
+    isApiRoute &&
+    !isWebhookRoute &&
+    MUTATING_METHODS.has(request.method) &&
+    !verifySameOrigin(request)
+  ) {
+    return NextResponse.json(
+      { error: "Forbidden: cross-origin request blocked." },
+      { status: 403 }
+    );
   }
 
   let response = NextResponse.next({
@@ -24,8 +34,11 @@ export async function middleware(request: NextRequest) {
   const anonKey = process.env.SUPABASE_ANON_KEY;
 
   if (!url || !anonKey) {
-    if (isApiRoute) {
-      return NextResponse.json({ error: "Server authentication is not configured." }, { status: 503 });
+    if (isApiRoute && !isWebhookRoute) {
+      return NextResponse.json(
+        { error: "Server authentication is not configured." },
+        { status: 503 }
+      );
     }
     return response;
   }
@@ -54,35 +67,40 @@ export async function middleware(request: NextRequest) {
     data: { user },
   } = await supabase.auth.getUser();
 
-  if (!user && !isAuthPage && !isApiRoute) {
-    const loginUrl = request.nextUrl.clone();
-    loginUrl.pathname = "/login";
-    return NextResponse.redirect(loginUrl);
-  }
-
+  // Redirect already authenticated users away from /login and /signup
   if (user && isAuthPage) {
     const homeUrl = request.nextUrl.clone();
     homeUrl.pathname = "/";
     return NextResponse.redirect(homeUrl);
   }
 
-  // Edge defense-in-depth for Owner-only Admin routes (complementing Server Component, API, and RLS checks)
+  // Strictly protect Owner-only Admin routes across edge, server component, API, and RLS
   if (isAdminApi) {
     if (!user) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
     if (!isConfiguredOwnerEmail(user.email)) {
-      return NextResponse.json({ error: "Forbidden: Owner access required" }, { status: 403 });
+      return NextResponse.json(
+        { error: "Forbidden: Owner access required" },
+        { status: 403 }
+      );
     }
-  } else if (isAdminPage && user && !isConfiguredOwnerEmail(user.email)) {
-    const homeUrl = request.nextUrl.clone();
-    homeUrl.pathname = "/";
-    return NextResponse.redirect(homeUrl);
+  } else if (isAdminPage) {
+    if (!user) {
+      const loginUrl = request.nextUrl.clone();
+      loginUrl.pathname = "/login";
+      return NextResponse.redirect(loginUrl);
+    }
+    if (!isConfiguredOwnerEmail(user.email)) {
+      const homeUrl = request.nextUrl.clone();
+      homeUrl.pathname = "/";
+      return NextResponse.redirect(homeUrl);
+    }
   }
 
   return response;
 }
 
 export const config = {
-  matcher: ["/((?!_next/static|_next/image|favicon.ico).*)"],
+  matcher: ["/((?!_next/static|_next/image|favicon.ico|widget\\.js).*)"],
 };

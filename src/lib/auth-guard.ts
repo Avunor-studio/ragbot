@@ -1,5 +1,6 @@
 import { createSupabaseServerClient } from "@/lib/supabase-server";
 import { isConfiguredOwnerEmail } from "@/lib/security";
+import type { CommuteMode, PreferredLanguage } from "@/lib/constants";
 
 export { isConfiguredOwnerEmail };
 
@@ -11,7 +12,20 @@ export interface AuthenticatedUser {
   fullName: string;
   studentId: string;
   role: UserRole;
+  department: string;
+  academicYear: string;
+  commuteMode: CommuteMode;
+  preferredLanguage: PreferredLanguage;
 }
+
+const VALID_LANGUAGES = new Set<PreferredLanguage>(["en", "kn", "hi", "hinglish"]);
+const VALID_COMMUTE = new Set<CommuteMode>([
+  "",
+  "hosteller",
+  "day_scholar_bus",
+  "day_scholar_own",
+  "prospective",
+]);
 
 export async function getAuthenticatedContext(): Promise<{
   supabase: Awaited<ReturnType<typeof createSupabaseServerClient>>;
@@ -29,21 +43,31 @@ export async function getAuthenticatedContext(): Promise<{
 
   const { data: profile } = await supabase
     .from("profiles")
-    .select("full_name, student_id, role")
+    .select(
+      "full_name, student_id, role, department, academic_year, commute_mode, preferred_language"
+    )
     .eq("id", authUser.id)
     .maybeSingle();
 
   const role: UserRole =
     profile?.role === "owner" && isConfiguredOwnerEmail(authUser.email) ? "owner" : "student";
 
+  const rawLang = (profile?.preferred_language ?? "en") as PreferredLanguage;
+  const rawCommute = (profile?.commute_mode ?? "") as CommuteMode;
+
   return {
     supabase,
     user: {
       id: authUser.id,
       email: authUser.email,
-      fullName: profile?.full_name || authUser.user_metadata?.full_name || authUser.email.split("@")[0],
+      fullName:
+        profile?.full_name || authUser.user_metadata?.full_name || authUser.email.split("@")[0],
       studentId: profile?.student_id || authUser.user_metadata?.student_id || "",
       role,
+      department: typeof profile?.department === "string" ? profile.department : "",
+      academicYear: typeof profile?.academic_year === "string" ? profile.academic_year : "",
+      commuteMode: VALID_COMMUTE.has(rawCommute) ? rawCommute : "",
+      preferredLanguage: VALID_LANGUAGES.has(rawLang) ? rawLang : "en",
     },
   };
 }

@@ -1,19 +1,23 @@
 "use client";
 
-import { FormEvent, useEffect, useRef, useState } from "react";
+import { ChangeEvent, FormEvent, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
+  AlertCircle,
   ArrowLeft,
   BookOpen,
+  CheckCircle2,
   Edit3,
   FileText,
+  FileUp,
   Loader2,
   LogOut,
   MessageSquare,
   Plus,
   Search,
   ShieldCheck,
+  ThumbsUp,
   Trash2,
   Users,
   X,
@@ -28,7 +32,22 @@ export interface KnowledgeDoc {
   category: string;
   content: string;
   source_label: string;
+  source_url?: string;
   is_published: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface KnowledgeGapRow {
+  id: string;
+  query_text: string;
+  rewritten_query: string;
+  category_guess: string;
+  best_score: number;
+  source_reason: "low_confidence" | "thumbs_down" | "helpdesk_escalation";
+  hit_count: number;
+  status: "open" | "resolved" | "dismissed";
+  resolved_doc_id: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -39,6 +58,10 @@ export interface AdminStats {
   total_messages: number;
   total_docs: number;
   published_docs: number;
+  total_chunks?: number;
+  open_gaps?: number;
+  helpful_votes?: number;
+  unhelpful_votes?: number;
 }
 
 export interface StudentRow {
@@ -47,6 +70,8 @@ export interface StudentRow {
   full_name: string;
   student_id: string;
   role: string;
+  department?: string;
+  academic_year?: string;
   created_at: string;
 }
 
@@ -58,6 +83,12 @@ export interface RecentSessionRow {
   updated_at: string;
 }
 
+const GAP_REASON_LABELS: Record<KnowledgeGapRow["source_reason"], string> = {
+  low_confidence: "Low RAG Match",
+  thumbs_down: "Thumbs Down",
+  helpdesk_escalation: "Student Escalated",
+};
+
 export default function AdminDashboard({
   owner,
   collegeName,
@@ -65,6 +96,7 @@ export default function AdminDashboard({
   initialDocs,
   initialStudents,
   initialRecentSessions,
+  initialGaps = [],
 }: {
   owner: AuthenticatedUser;
   collegeName: string;
@@ -72,29 +104,45 @@ export default function AdminDashboard({
   initialDocs: KnowledgeDoc[];
   initialStudents: StudentRow[];
   initialRecentSessions: RecentSessionRow[];
+  initialGaps?: KnowledgeGapRow[];
 }) {
   const router = useRouter();
-  const [activeTab, setActiveTab] = useState<"knowledge" | "students">("knowledge");
+  const [activeTab, setActiveTab] = useState<"knowledge" | "gaps" | "students">("knowledge");
   const [stats, setStats] = useState<AdminStats>(initialStats);
   const [docs, setDocs] = useState<KnowledgeDoc[]>(initialDocs);
+  const [gaps, setGaps] = useState<KnowledgeGapRow[]>(initialGaps);
   const [students, setStudents] = useState<StudentRow[]>(initialStudents);
   const [recentSessions, setRecentSessions] = useState<RecentSessionRow[]>(initialRecentSessions);
   const [actionError, setActionError] = useState("");
+  const [actionNotice, setActionNotice] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
   const [filterCategory, setFilterCategory] = useState("");
 
   // Modal state for Create / Edit
   const [modalOpen, setModalOpen] = useState(false);
   const [editingDoc, setEditingDoc] = useState<KnowledgeDoc | null>(null);
+  const [resolvingGapId, setResolvingGapId] = useState<string | null>(null);
   const [title, setTitle] = useState("");
   const [category, setCategory] = useState<string>("admissions");
   const [sourceLabel, setSourceLabel] = useState("Jain University FET Handbook");
+  const [sourceUrl, setSourceUrl] = useState("");
   const [content, setContent] = useState("");
   const [isPublished, setIsPublished] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
-  // Accessible AlertDialog state for destructive delete
+  // PDF / Circular Upload Modal state
+  const [uploadOpen, setUploadOpen] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [uploadError, setUploadError] = useState("");
+  const [uploadPreview, setUploadPreview] = useState<{
+    fileName: string;
+    pageCount: number;
+    estimatedChunks: number;
+    truncated: boolean;
+  } | null>(null);
+
+  // Destructive Delete AlertDialog state
   const [deleteTarget, setDeleteTarget] = useState<KnowledgeDoc | null>(null);
   const [deleting, setDeleting] = useState(false);
 
@@ -114,16 +162,17 @@ export default function AdminDashboard({
   }, [deleteTarget]);
 
   useEffect(() => {
-    if (!modalOpen && !deleteTarget) return;
+    if (!modalOpen && !deleteTarget && !uploadOpen) return;
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === "Escape") {
         if (deleteTarget && !deleting) setDeleteTarget(null);
+        else if (uploadOpen && !uploading) setUploadOpen(false);
         else if (modalOpen && !saving) setModalOpen(false);
       }
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [modalOpen, deleteTarget, saving, deleting]);
+  }, [modalOpen, deleteTarget, uploadOpen, saving, deleting, uploading]);
 
   const filteredDocs = docs.filter((doc) => {
     const matchesCat = !filterCategory || doc.category === filterCategory;
@@ -136,11 +185,32 @@ export default function AdminDashboard({
     return matchesCat && matchesSearch;
   });
 
+  const openGaps = gaps.filter((g) => g.status === "open");
+
   function openCreateModal() {
     setEditingDoc(null);
+    setResolvingGapId(null);
     setTitle("");
     setCategory("admissions");
     setSourceLabel("Jain University FET Handbook");
+    setSourceUrl("");
+    setContent("");
+    setIsPublished(true);
+    setError("");
+    setModalOpen(true);
+  }
+
+  function openCreateFromGap(gap: KnowledgeGapRow) {
+    setEditingDoc(null);
+    setResolvingGapId(gap.id);
+    setTitle(gap.query_text.slice(0, 120));
+    setCategory(
+      KNOWLEDGE_CATEGORIES.some((c) => c.value === gap.category_guess)
+        ? gap.category_guess
+        : "notices"
+    );
+    setSourceLabel("Jain University FET Official Response");
+    setSourceUrl("");
     setContent("");
     setIsPublished(true);
     setError("");
@@ -149,9 +219,11 @@ export default function AdminDashboard({
 
   function openEditModal(doc: KnowledgeDoc) {
     setEditingDoc(doc);
+    setResolvingGapId(null);
     setTitle(doc.title);
     setCategory(doc.category);
     setSourceLabel(doc.source_label);
+    setSourceUrl(doc.source_url ?? "");
     setContent(doc.content);
     setIsPublished(doc.is_published);
     setError("");
@@ -169,10 +241,12 @@ export default function AdminDashboard({
           stats: AdminStats;
           students?: StudentRow[];
           recentSessions?: RecentSessionRow[];
+          gaps?: KnowledgeGapRow[];
         };
         setStats(ov.stats);
         if (ov.students) setStudents(ov.students);
         if (ov.recentSessions) setRecentSessions(ov.recentSessions);
+        if (ov.gaps) setGaps(ov.gaps);
       } else {
         setActionError("Failed to refresh dashboard overview.");
       }
@@ -192,6 +266,7 @@ export default function AdminDashboard({
     setSaving(true);
     setError("");
     setActionError("");
+    setActionNotice("");
 
     try {
       const endpoint = editingDoc
@@ -202,10 +277,22 @@ export default function AdminDashboard({
       const res = await fetch(endpoint, {
         method,
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title, category, sourceLabel, content, isPublished }),
+        body: JSON.stringify({
+          title,
+          category,
+          sourceLabel,
+          sourceUrl,
+          content,
+          isPublished,
+          resolveGapId: resolvingGapId || undefined,
+        }),
       });
 
-      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        chunkCount?: number;
+        embeddedCount?: number;
+      };
       if (!res.ok) {
         setError(data.error || "Failed to save document.");
         setSaving(false);
@@ -213,11 +300,95 @@ export default function AdminDashboard({
       }
 
       setModalOpen(false);
+      setResolvingGapId(null);
+      if (typeof data.chunkCount === "number") {
+        setActionNotice(
+          `Saved article and indexed ${data.chunkCount} chunk(s)${
+            data.embeddedCount ? ` (${data.embeddedCount} with pgvector embeddings)` : ""
+          }.`
+        );
+      }
       await refreshOverview();
     } catch {
       setError("Network error while saving document.");
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function handleFileSelectForPreview(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploading(true);
+    setUploadError("");
+    setUploadPreview(null);
+
+    try {
+      const formData = new FormData();
+      formData.append("file", file);
+      formData.append("mode", "preview");
+
+      const res = await fetch("/api/admin/knowledge/upload", {
+        method: "POST",
+        body: formData,
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        fileName?: string;
+        pageCount?: number;
+        suggestedTitle?: string;
+        extractedText?: string;
+        estimatedChunks?: number;
+        truncated?: boolean;
+      };
+
+      if (!res.ok || !data.extractedText) {
+        setUploadError(data.error || "Could not extract text from file.");
+        return;
+      }
+
+      setUploadPreview({
+        fileName: data.fileName || file.name,
+        pageCount: data.pageCount || 1,
+        estimatedChunks: data.estimatedChunks || 1,
+        truncated: Boolean(data.truncated),
+      });
+      setTitle(data.suggestedTitle || file.name);
+      setCategory("notices");
+      setSourceLabel(data.fileName || file.name);
+      setSourceUrl("");
+      setContent(data.extractedText);
+      setIsPublished(true);
+    } catch {
+      setUploadError("Network error while extracting file.");
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  function proceedFromUploadToEditor() {
+    setUploadOpen(false);
+    setEditingDoc(null);
+    setResolvingGapId(null);
+    setError("");
+    setModalOpen(true);
+  }
+
+  async function handleUpdateGapStatus(gapId: string, status: "resolved" | "dismissed") {
+    setActionError("");
+    try {
+      const res = await fetch(`/api/admin/gaps/${gapId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status }),
+      });
+      if (res.ok) {
+        await refreshOverview();
+      } else {
+        setActionError("Failed to update knowledge gap status.");
+      }
+    } catch {
+      setActionError("Network error while updating knowledge gap.");
     }
   }
 
@@ -268,27 +439,39 @@ export default function AdminDashboard({
     router.refresh();
   }
 
+  const totalVotes = (stats.helpful_votes ?? 0) + (stats.unhelpful_votes ?? 0);
+  const helpfulRate =
+    totalVotes > 0 ? `${Math.round(((stats.helpful_votes ?? 0) / totalVotes) * 100)}%` : "—";
+
   const statCards = [
     {
-      label: "Knowledge Articles",
+      label: "Knowledge Base",
       value: stats.published_docs,
-      suffix: `/ ${stats.total_docs} total`,
+      suffix: `docs · ${stats.total_chunks ?? stats.total_docs} chunks`,
       icon: BookOpen,
+    },
+    {
+      label: "Open Knowledge Gaps",
+      value: stats.open_gaps ?? openGaps.length,
+      suffix: "needs review",
+      icon: AlertCircle,
+    },
+    {
+      label: "Helpful Rating",
+      value: helpfulRate,
+      suffix: totalVotes > 0 ? `(${totalVotes} votes)` : "no votes yet",
+      icon: ThumbsUp,
     },
     {
       label: "Registered Students",
       value: stats.total_students,
+      suffix: `${stats.total_sessions} sessions`,
       icon: Users,
-    },
-    {
-      label: "Chat Sessions",
-      value: stats.total_sessions,
-      icon: MessageSquare,
     },
     {
       label: "Messages Exchanged",
       value: stats.total_messages,
-      icon: FileText,
+      icon: MessageSquare,
     },
   ];
 
@@ -348,14 +531,33 @@ export default function AdminDashboard({
           </div>
         )}
 
+        {actionNotice && (
+          <div
+            role="status"
+            className="mb-5 flex items-center justify-between rounded-xl border border-emerald-500/30 bg-emerald-950/40 px-4 py-2.5 text-xs text-emerald-200"
+          >
+            <span className="inline-flex items-center gap-2">
+              <CheckCircle2 className="size-4 text-emerald-400" aria-hidden="true" />
+              {actionNotice}
+            </span>
+            <button
+              type="button"
+              onClick={() => setActionNotice("")}
+              className="ml-3 font-medium text-emerald-100 underline hover:text-white"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
         {/* Metrics Cards */}
-        <div className="mb-7 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="mb-7 grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
           {statCards.map((card) => {
             const Icon = card.icon;
             return (
               <div
                 key={card.label}
-                className="rounded-2xl border border-white/10 bg-[#171717] p-5"
+                className="rounded-2xl border border-white/10 bg-[#171717] p-4"
               >
                 <div className="flex items-center justify-between">
                   <p className="text-xs font-medium text-[#8E8E8E]">{card.label}</p>
@@ -363,12 +565,12 @@ export default function AdminDashboard({
                     <Icon className="size-4" aria-hidden="true" />
                   </span>
                 </div>
-                <p className="mt-3 text-3xl font-semibold tabular-nums text-[#FFFFFF]">
-                  {card.value}{" "}
-                  {card.suffix && (
-                    <span className="text-sm font-normal text-[#8E8E8E]">{card.suffix}</span>
-                  )}
+                <p className="mt-3 text-2xl font-semibold tabular-nums text-[#FFFFFF]">
+                  {card.value}
                 </p>
+                {card.suffix && (
+                  <p className="mt-0.5 text-xs text-[#8E8E8E]">{card.suffix}</p>
+                )}
               </div>
             );
           })}
@@ -389,14 +591,35 @@ export default function AdminDashboard({
                   : "text-[#8E8E8E] hover:text-[#ECECEC]"
               )}
             >
-              College Knowledge Base (<span className="tabular-nums">{docs.length}</span>)
+              Knowledge Base (<span className="tabular-nums">{docs.length}</span>)
               {activeTab === "knowledge" && (
-                <span
-                  aria-hidden="true"
-                  className="absolute inset-x-0 -bottom-px h-0.5 bg-[#FFFFFF]"
-                />
+                <span aria-hidden="true" className="absolute inset-x-0 -bottom-px h-0.5 bg-[#FFFFFF]" />
               )}
             </button>
+
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "gaps"}
+              onClick={() => setActiveTab("gaps")}
+              className={cn(
+                "relative inline-flex items-center gap-1.5 pb-3 text-sm font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40",
+                activeTab === "gaps"
+                  ? "text-[#FFFFFF]"
+                  : "text-[#8E8E8E] hover:text-[#ECECEC]"
+              )}
+            >
+              <span>Knowledge Gaps</span>
+              {openGaps.length > 0 && (
+                <span className="rounded-full bg-amber-500/20 px-2 py-0.5 text-[11px] font-semibold text-amber-300 tabular-nums">
+                  {openGaps.length}
+                </span>
+              )}
+              {activeTab === "gaps" && (
+                <span aria-hidden="true" className="absolute inset-x-0 -bottom-px h-0.5 bg-[#FFFFFF]" />
+              )}
+            </button>
+
             <button
               type="button"
               role="tab"
@@ -409,25 +632,36 @@ export default function AdminDashboard({
                   : "text-[#8E8E8E] hover:text-[#ECECEC]"
               )}
             >
-              Students &amp; Chat Activity
+              Students &amp; Activity
               {activeTab === "students" && (
-                <span
-                  aria-hidden="true"
-                  className="absolute inset-x-0 -bottom-px h-0.5 bg-[#FFFFFF]"
-                />
+                <span aria-hidden="true" className="absolute inset-x-0 -bottom-px h-0.5 bg-[#FFFFFF]" />
               )}
             </button>
           </div>
 
           {activeTab === "knowledge" && (
-            <button
-              type="button"
-              onClick={openCreateModal}
-              className="mb-2 inline-flex items-center gap-1.5 rounded-full bg-[#FFFFFF] px-4 py-1.5 text-xs font-semibold text-[#0D0D0D] transition-colors duration-150 hover:bg-[#E5E5E5] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
-            >
-              <Plus className="size-4" aria-hidden="true" />
-              Add College Info
-            </button>
+            <div className="mb-2 flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setUploadError("");
+                  setUploadPreview(null);
+                  setUploadOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-[#2A2A2A] px-3.5 py-1.5 text-xs font-medium text-[#ECECEC] transition-colors hover:bg-[#333333]"
+              >
+                <FileUp className="size-3.5" aria-hidden="true" />
+                Upload PDF / Circular
+              </button>
+              <button
+                type="button"
+                onClick={openCreateModal}
+                className="inline-flex items-center gap-1.5 rounded-full bg-[#FFFFFF] px-4 py-1.5 text-xs font-semibold text-[#0D0D0D] transition-colors duration-150 hover:bg-[#E5E5E5] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
+              >
+                <Plus className="size-4" aria-hidden="true" />
+                Add College Info
+              </button>
+            </div>
           )}
         </div>
 
@@ -559,6 +793,75 @@ export default function AdminDashboard({
               </div>
             )}
           </div>
+        ) : activeTab === "gaps" ? (
+          <div className="space-y-4">
+            <div className="rounded-2xl border border-white/10 bg-[#171717] p-5">
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-base font-semibold text-white">
+                    Unanswered &amp; Low-Confidence Student Questions
+                  </h2>
+                  <p className="mt-0.5 text-xs text-[#8E8E8E]">
+                    Automatically captured from low RAG matches, thumbs-down ratings, and student
+                    helpdesk escalations. Turn any gap into an official knowledge doc in one click.
+                  </p>
+                </div>
+              </div>
+
+              {openGaps.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-white/10 p-8 text-center text-xs text-[#8E8E8E]">
+                  No open knowledge gaps right now. Your knowledge base is covering student queries!
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {openGaps.map((gap) => (
+                    <div
+                      key={gap.id}
+                      className="flex flex-col justify-between gap-3 rounded-xl border border-white/10 bg-[#212121] p-4 sm:flex-row sm:items-center"
+                    >
+                      <div className="min-w-0 flex-1 space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="rounded-md bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-300">
+                            {GAP_REASON_LABELS[gap.source_reason]}
+                          </span>
+                          <span className="rounded-md bg-[#2F2F2F] px-2 py-0.5 text-[11px] text-[#ECECEC]">
+                            Asked {gap.hit_count}×
+                          </span>
+                          {gap.category_guess && (
+                            <span className="rounded-md border border-white/10 px-2 py-0.5 text-[11px] text-[#B4B4B4]">
+                              {CATEGORY_LABELS[gap.category_guess] || gap.category_guess}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-sm font-medium text-white">&ldquo;{gap.query_text}&rdquo;</p>
+                        {gap.rewritten_query && gap.rewritten_query !== gap.query_text && (
+                          <p className="text-xs text-[#8E8E8E]">Note: {gap.rewritten_query}</p>
+                        )}
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => openCreateFromGap(gap)}
+                          className="inline-flex items-center gap-1.5 rounded-full bg-white px-3.5 py-1.5 text-xs font-semibold text-[#111111] transition-colors hover:bg-[#E5E5E5]"
+                        >
+                          <Plus className="size-3.5" aria-hidden="true" />
+                          Create Doc
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleUpdateGapStatus(gap.id, "dismissed")}
+                          className="rounded-full border border-white/15 px-3 py-1.5 text-xs font-medium text-[#B4B4B4] transition-colors hover:bg-[#2F2F2F] hover:text-white"
+                        >
+                          Dismiss
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
         ) : (
           <div className="grid gap-6 lg:grid-cols-2">
             {/* Registered Students */}
@@ -571,7 +874,7 @@ export default function AdminDashboard({
                   <thead>
                     <tr className="border-b border-white/10 text-[#8E8E8E]">
                       <th className="pb-2.5 font-medium">Name</th>
-                      <th className="pb-2.5 font-medium">Student ID</th>
+                      <th className="pb-2.5 font-medium">Branch / ID</th>
                       <th className="pb-2.5 font-medium">Email</th>
                       <th className="pb-2.5 font-medium">Role</th>
                     </tr>
@@ -582,7 +885,9 @@ export default function AdminDashboard({
                         <td className="py-2.5 font-medium text-[#ECECEC]">
                           {st.full_name || "—"}
                         </td>
-                        <td className="py-2.5 text-[#B4B4B4]">{st.student_id || "—"}</td>
+                        <td className="py-2.5 text-[#B4B4B4]">
+                          {st.department || st.student_id || "—"}
+                        </td>
                         <td className="py-2.5 text-[#B4B4B4]">{st.email}</td>
                         <td className="py-2.5">
                           <span
@@ -627,6 +932,94 @@ export default function AdminDashboard({
         )}
       </main>
 
+      {/* PDF / Circular Upload Modal */}
+      {uploadOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="upload-modal-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+        >
+          <div className="w-full max-w-lg rounded-2xl border border-white/15 bg-[#171717] p-6 shadow-2xl">
+            <div className="mb-4 flex items-center justify-between">
+              <h2 id="upload-modal-title" className="text-lg font-semibold text-white">
+                Upload College Circular (PDF / TXT / MD)
+              </h2>
+              <button
+                type="button"
+                aria-label="Close upload modal"
+                onClick={() => setUploadOpen(false)}
+                className="rounded-lg p-1.5 text-white hover:bg-[#2F2F2F]"
+              >
+                <X className="size-5" aria-hidden="true" />
+              </button>
+            </div>
+
+            <p className="mb-4 text-xs text-[#B4B4B4]">
+              Upload an official JAIN FET circular, syllabus, exam timetable, or fee notice (max 5
+              MB). Text will be extracted, auto-chunked, and indexed with free pgvector embeddings.
+            </p>
+
+            <label className="flex cursor-pointer flex-col items-center justify-center rounded-2xl border border-dashed border-white/20 bg-[#212121] p-6 text-center transition-colors hover:border-white/40">
+              {uploading ? (
+                <Loader2 className="size-6 animate-spin text-white" aria-hidden="true" />
+              ) : (
+                <FileText className="size-6 text-white" aria-hidden="true" />
+              )}
+              <span className="mt-2 text-xs font-medium text-white">
+                {uploading ? "Extracting text..." : "Choose a .pdf, .txt, or .md file"}
+              </span>
+              <span className="mt-1 text-[11px] text-[#8E8E8E]">Up to 5 MB</span>
+              <input
+                type="file"
+                accept=".pdf,.txt,.md,application/pdf,text/plain,text/markdown"
+                disabled={uploading}
+                onChange={(e) => void handleFileSelectForPreview(e)}
+                className="hidden"
+              />
+            </label>
+
+            {uploadError && (
+              <div
+                role="alert"
+                className="mt-3 rounded-xl border border-red-500/30 bg-red-950/50 px-3.5 py-2 text-xs text-red-200"
+              >
+                {uploadError}
+              </div>
+            )}
+
+            {uploadPreview && (
+              <div className="mt-4 space-y-3 rounded-xl border border-emerald-500/25 bg-emerald-950/25 p-3.5 text-xs">
+                <div className="flex items-center justify-between text-emerald-200">
+                  <span className="font-medium">{uploadPreview.fileName}</span>
+                  <span>
+                    {uploadPreview.pageCount} page(s) · ~{uploadPreview.estimatedChunks} RAG
+                    chunk(s)
+                  </span>
+                </div>
+                <p className="line-clamp-4 whitespace-pre-wrap rounded-lg bg-[#171717] p-2.5 text-[11px] text-[#B4B4B4]">
+                  {content}
+                </p>
+                {uploadPreview.truncated && (
+                  <p className="text-[11px] text-amber-300">
+                    Note: Very long document trimmed to 40,000 characters.
+                  </p>
+                )}
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={proceedFromUploadToEditor}
+                    className="rounded-full bg-white px-4 py-1.5 text-xs font-semibold text-[#111111] hover:bg-[#E5E5E5]"
+                  >
+                    Review &amp; Publish
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Create / Edit Dialog */}
       {modalOpen && (
         <div
@@ -635,13 +1028,17 @@ export default function AdminDashboard({
           aria-labelledby="article-modal-title"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
         >
-          <div className="w-full max-w-lg rounded-2xl border border-white/15 bg-[#171717] p-6 shadow-2xl">
+          <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-white/15 bg-[#171717] p-6 shadow-2xl">
             <div className="mb-4 flex items-center justify-between">
               <h2
                 id="article-modal-title"
                 className="text-lg font-semibold text-balance text-[#FFFFFF]"
               >
-                {editingDoc ? "Edit College Knowledge Article" : "Add College Knowledge Article"}
+                {editingDoc
+                  ? "Edit College Knowledge Article"
+                  : resolvingGapId
+                    ? "Resolve Knowledge Gap with Official Doc"
+                    : "Add College Knowledge Article"}
               </h2>
               <button
                 type="button"
@@ -726,19 +1123,37 @@ export default function AdminDashboard({
 
               <div>
                 <label
+                  htmlFor="doc-source-url"
+                  className="mb-1.5 block text-xs font-medium text-[#B4B4B4]"
+                >
+                  Official Source URL (Optional — shown in Citation Drawer)
+                </label>
+                <input
+                  id="doc-source-url"
+                  type="url"
+                  maxLength={300}
+                  value={sourceUrl}
+                  onChange={(e) => setSourceUrl(e.target.value)}
+                  placeholder="https://set.jainuniversity.ac.in/..."
+                  className="w-full rounded-xl border border-white/15 bg-[#212121] px-3.5 py-2 text-sm text-[#ECECEC] placeholder:text-[#8E8E8E] outline-none transition-colors duration-150 focus:border-white/40"
+                />
+              </div>
+
+              <div>
+                <label
                   htmlFor="doc-content"
                   className="mb-1.5 block text-xs font-medium text-[#B4B4B4]"
                 >
-                  Content (Details the AI Chatbot will use)
+                  Content (Auto-chunked &amp; vector-indexed for RAG)
                 </label>
                 <textarea
                   id="doc-content"
-                  rows={6}
+                  rows={7}
                   required
-                  maxLength={20000}
+                  maxLength={40000}
                   value={content}
                   onChange={(e) => setContent(e.target.value)}
-                  placeholder="Write accurate, detailed college information here..."
+                  placeholder="Write or paste verified college information here..."
                   className="w-full rounded-xl border border-white/15 bg-[#212121] px-3.5 py-2.5 text-sm text-[#ECECEC] placeholder:text-[#8E8E8E] outline-none transition-colors duration-150 focus:border-white/40"
                 />
               </div>
@@ -767,7 +1182,7 @@ export default function AdminDashboard({
                   className="inline-flex items-center gap-1.5 rounded-full bg-[#FFFFFF] px-4 py-2 text-xs font-semibold text-[#0D0D0D] transition-colors duration-150 hover:bg-[#E5E5E5] disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   {saving && <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />}
-                  {saving ? "Saving..." : editingDoc ? "Update Article" : "Publish Article"}
+                  {saving ? "Indexing..." : editingDoc ? "Update Article" : "Publish & Index"}
                 </button>
               </div>
             </form>
@@ -791,9 +1206,12 @@ export default function AdminDashboard({
             >
               Delete college knowledge article?
             </h2>
-            <p id="delete-dialog-desc" className="mt-2 text-xs leading-relaxed text-pretty text-[#B4B4B4]">
-              &ldquo;{deleteTarget.title}&rdquo; will be permanently removed from the knowledge base
-              and can no longer be cited by the chatbot.
+            <p
+              id="delete-dialog-desc"
+              className="mt-2 text-xs leading-relaxed text-pretty text-[#B4B4B4]"
+            >
+              &ldquo;{deleteTarget.title}&rdquo; and its vector chunks will be permanently removed
+              from the knowledge base.
             </p>
             <div className="mt-5 flex justify-end gap-2">
               <button

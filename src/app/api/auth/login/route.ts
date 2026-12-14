@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { isConfiguredOwnerEmail } from "@/lib/auth-guard";
-import { checkRateLimit } from "@/lib/rate-limit";
+import { checkPersistentRateLimit } from "@/lib/rate-limit";
 import { getClientIp, isValidEmail, parseJsonObject } from "@/lib/security";
 import { createSupabaseServerClient } from "@/lib/supabase-server";
 
@@ -9,8 +9,14 @@ const LOGIN_RATE_WINDOW_MS = 60_000;
 
 export async function POST(request: Request) {
   try {
+    const supabase = await createSupabaseServerClient();
     const ip = getClientIp(request);
-    const rate = checkRateLimit(`login:${ip}`, LOGIN_RATE_LIMIT, LOGIN_RATE_WINDOW_MS);
+    const rate = await checkPersistentRateLimit(
+      supabase,
+      `login:${ip}`,
+      LOGIN_RATE_LIMIT,
+      LOGIN_RATE_WINDOW_MS
+    );
     if (!rate.allowed) {
       return NextResponse.json(
         { error: "Too many sign-in attempts. Please wait a minute and try again." },
@@ -33,7 +39,6 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Invalid email or password." }, { status: 401 });
     }
 
-    const supabase = await createSupabaseServerClient();
     const { data, error } = await supabase.auth.signInWithPassword({ email, password });
 
     if (error || !data.user) {

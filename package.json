@@ -6,7 +6,8 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "next lint"
+    "lint": "next lint",
+    "test:unit": "node --test tests/unit.test.mjs"
   },
   "dependencies": {
     "@supabase/ssr": "^0.6.1",
@@ -19,7 +20,8 @@
     "react-dom": "^19.1.0",
     "react-markdown": "^10.1.0",
     "remark-gfm": "^4.0.1",
-    "tailwind-merge": "^3.7.3"
+    "tailwind-merge": "^3.7.3",
+    "unpdf": "^3.1.0"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.2",

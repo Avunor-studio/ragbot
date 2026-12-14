@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { checkRateLimit } from "@/lib/rate-limit";
+import { checkPersistentRateLimit } from "@/lib/rate-limit";
 import { getClientIp, isValidEmail, parseJsonObject } from "@/lib/security";
 import { createSupabaseServerClient } from "@/lib/supabase-server";
 
@@ -12,8 +12,14 @@ const MAX_PASSWORD_CHARS = 128;
 
 export async function POST(request: Request) {
   try {
+    const supabase = await createSupabaseServerClient();
     const ip = getClientIp(request);
-    const rate = checkRateLimit(`signup:${ip}`, SIGNUP_RATE_LIMIT, SIGNUP_RATE_WINDOW_MS);
+    const rate = await checkPersistentRateLimit(
+      supabase,
+      `signup:${ip}`,
+      SIGNUP_RATE_LIMIT,
+      SIGNUP_RATE_WINDOW_MS
+    );
     if (!rate.allowed) {
       return NextResponse.json(
         { error: "Too many registration attempts. Please wait a minute and try again." },
@@ -65,7 +71,6 @@ export async function POST(request: Request) {
       );
     }
 
-    const supabase = await createSupabaseServerClient();
     const { data, error } = await supabase.auth.signUp({
       email,
       password,

@@ -1,31 +1,85 @@
+import { createHash } from "crypto";
 import { NextResponse } from "next/server";
 import { getAuthenticatedContext } from "@/lib/auth-guard";
-import { KNOWLEDGE_CATEGORIES } from "@/lib/constants";
+import {
+  KNOWLEDGE_CATEGORIES,
+  type PreferredLanguage,
+  SUPPORTED_LANGUAGES,
+} from "@/lib/constants";
 import {
   isAllowedFreeModel,
   OpenRouterConfigError,
   requestOpenRouterStream,
   resolveDefaultFreeModel,
 } from "@/lib/openrouter";
-import { buildCollegeSystemPrompt, retrieveCollegeDocs, type RetrievedDoc } from "@/lib/rag";
-import { checkRateLimit } from "@/lib/rate-limit";
-import { isValidUuid, parseJsonObject } from "@/lib/security";
+import {
+  buildCollegeSystemPrompt,
+  extractFollowUps,
+  getFallbackFollowUps,
+  logKnowledgeGap,
+  retrieveCollegeDocs,
+  type RetrievalOutcome,
+  type StudentContextProfile,
+} from "@/lib/rag";
+import { checkPersistentRateLimit } from "@/lib/rate-limit";
+import { getClientIp, isValidUuid, parseJsonObject } from "@/lib/security";
 
 const VALID_CATEGORIES = new Set<string>(KNOWLEDGE_CATEGORIES.map((c) => c.value));
+const VALID_LANGUAGES = new Set<string>(SUPPORTED_LANGUAGES.map((l) => l.value));
+
 const MAX_MESSAGE_CHARS = 2000;
-const CHAT_RATE_LIMIT = 20;
-const CHAT_RATE_WINDOW_MS = 60_000;
+const AUTH_RATE_LIMIT = 20;
+const AUTH_RATE_WINDOW_MS = 60_000;
+const GUEST_RATE_LIMIT = 12;
+const GUEST_RATE_WINDOW_MS = 10 * 60_000;
+
+interface ChatHistoryTurn {
+  role: "user" | "assistant";
+  content: string;
+}
+
+function hashGuestIp(ip: string): string {
+  return createHash("sha256").update(`ragbot-guest:${ip}`).digest("hex").slice(0, 24);
+}
+
+function sanitizeGuestHistory(raw: unknown): ChatHistoryTurn[] {
+  if (!Array.isArray(raw)) return [];
+  const turns: ChatHistoryTurn[] = [];
+  for (const item of raw.slice(-6)) {
+    if (!item || typeof item !== "object") continue;
+    const role = (item as Record<string, unknown>).role;
+    const content = (item as Record<string, unknown>).content;
+    if ((role === "user" || role === "assistant") && typeof content === "string") {
+      const trimmed = content.trim().slice(0, 1200);
+      if (trimmed) {
+        turns.push({ role, content: trimmed });
+      }
+    }
+  }
+  return turns;
+}
 
 export async function POST(request: Request) {
   const { supabase, user } = await getAuthenticatedContext();
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const isGuest = !user;
 
-  const rate = checkRateLimit(`chat:${user.id}`, CHAT_RATE_LIMIT, CHAT_RATE_WINDOW_MS);
+  const rateKey = user
+    ? `chat:user:${user.id}`
+    : `chat:guest:${hashGuestIp(getClientIp(request))}`;
+  const rate = await checkPersistentRateLimit(
+    supabase,
+    rateKey,
+    user ? AUTH_RATE_LIMIT : GUEST_RATE_LIMIT,
+    user ? AUTH_RATE_WINDOW_MS : GUEST_RATE_WINDOW_MS
+  );
+
   if (!rate.allowed) {
     return NextResponse.json(
-      { error: "Too many messages sent. Please wait a moment before asking again." },
+      {
+        error: isGuest
+          ? "Guest message limit reached. Sign in for higher limits and saved chat history, or wait a few minutes."
+          : "Too many messages sent. Please wait a moment before asking again.",
+      },
       {
         status: 429,
         headers: { "Retry-After": String(rate.retryAfterSeconds) },
@@ -51,10 +105,7 @@ export async function POST(request: Request) {
 
   const rawModel = typeof body.model === "string" ? body.model.trim() : "";
   if (rawModel && !isAllowedFreeModel(rawModel)) {
-    return NextResponse.json(
-      { error: "Requested model is not permitted." },
-      { status: 400 }
-    );
+    return NextResponse.json({ error: "Requested model is not permitted." }, { status: 400 });
   }
   const requestedModel = rawModel || resolveDefaultFreeModel();
 
@@ -64,20 +115,38 @@ export async function POST(request: Request) {
   }
   const category = rawCategory || undefined;
 
+  const rawLanguage = typeof body.language === "string" ? body.language.trim() : "";
+  const preferredLanguage: PreferredLanguage = VALID_LANGUAGES.has(rawLanguage)
+    ? (rawLanguage as PreferredLanguage)
+    : user?.preferredLanguage ?? "en";
+
   const rawSessionId = typeof body.sessionId === "string" ? body.sessionId.trim() : "";
-  if (rawSessionId && !isValidUuid(rawSessionId)) {
+  if (!isGuest && rawSessionId && !isValidUuid(rawSessionId)) {
     return NextResponse.json({ error: "Invalid chat session ID." }, { status: 400 });
   }
+
+  const profileContext: StudentContextProfile = {
+    department: user?.department || undefined,
+    academicYear: user?.academicYear || undefined,
+    commuteMode: user?.commuteMode || undefined,
+    preferredLanguage,
+  };
 
   const collegeName = process.env.COLLEGE_NAME || "Jain University of Engineering";
 
   let sessionId = "";
-  let recentHistory: Array<{ role: "user" | "assistant"; content: string }> = [];
-  let retrievedDocs: RetrievedDoc[] = [];
+  let recentHistory: ChatHistoryTurn[] = [];
+  let retrieval: RetrievalOutcome;
 
-  if (rawSessionId) {
-    // Verify session ownership, fetch prior history, and run RAG retrieval in one parallel roundtrip
-    const [sessionRes, historyRes, docs] = await Promise.all([
+  if (isGuest) {
+    recentHistory = sanitizeGuestHistory(body.guestHistory);
+    retrieval = await retrieveCollegeDocs(supabase, message, {
+      category,
+      recentHistory,
+      profile: profileContext,
+    });
+  } else if (rawSessionId) {
+    const [sessionRes, historyRes] = await Promise.all([
       supabase
         .from("chat_sessions")
         .select("id")
@@ -91,7 +160,6 @@ export async function POST(request: Request) {
         .eq("user_id", user.id)
         .order("created_at", { ascending: false })
         .limit(8),
-      retrieveCollegeDocs(supabase, message, category),
     ]);
 
     if (sessionRes.error) {
@@ -103,15 +171,19 @@ export async function POST(request: Request) {
     }
 
     sessionId = sessionRes.data.id;
-    retrievedDocs = docs;
     recentHistory = (historyRes.data ?? []).reverse().map((m) => ({
       role: m.role as "user" | "assistant",
       content: m.content,
     }));
+
+    retrieval = await retrieveCollegeDocs(supabase, message, {
+      category,
+      recentHistory,
+      profile: profileContext,
+    });
   } else {
-    // Brand-new chat: skip history query completely and parallelize session creation + RAG retrieval
     const title = message.length > 56 ? `${message.slice(0, 56)}...` : message;
-    const [createdRes, docs] = await Promise.all([
+    const [createdRes, outcome] = await Promise.all([
       supabase
         .from("chat_sessions")
         .insert({
@@ -121,7 +193,11 @@ export async function POST(request: Request) {
         })
         .select("id")
         .single(),
-      retrieveCollegeDocs(supabase, message, category),
+      retrieveCollegeDocs(supabase, message, {
+        category,
+        recentHistory: [],
+        profile: profileContext,
+      }),
     ]);
 
     if (createdRes.error || !createdRes.data) {
@@ -130,48 +206,74 @@ export async function POST(request: Request) {
     }
 
     sessionId = createdRes.data.id;
-    retrievedDocs = docs;
+    retrieval = outcome;
   }
 
-  const sources = retrievedDocs.map((d) => ({
+  // Log low-confidence queries to knowledge_gaps asynchronously (non-blocking)
+  if (!retrieval.isGreeting && retrieval.confidence === "low") {
+    void logKnowledgeGap(supabase, {
+      queryText: message,
+      rewrittenQuery: retrieval.rewrittenQuery,
+      categoryGuess: category || retrieval.detectedCategoryHint,
+      bestScore: retrieval.topScore,
+      sourceReason: "low_confidence",
+    });
+  }
+
+  const sources = retrieval.docs.map((d) => ({
     id: d.id,
+    document_id: d.document_id,
     title: d.title,
     category: d.category,
     source_label: d.source_label,
+    source_url: d.source_url,
+    updated_at: d.updated_at,
+    excerpt: d.content.slice(0, 700),
+    score: Number(d.score.toFixed(3)),
   }));
 
-  const systemPrompt = buildCollegeSystemPrompt(collegeName, retrievedDocs);
+  const systemPrompt = buildCollegeSystemPrompt(collegeName, retrieval, profileContext);
 
-  // Persist user message in parallel with opening the OpenRouter stream
-  const [userMsgResult, llmSettled] = await Promise.all([
-    supabase.from("chat_messages").insert({
-      session_id: sessionId,
-      user_id: user.id,
-      role: "user",
-      content: message,
-      sources: [],
-      model: requestedModel,
-    }),
-    requestOpenRouterStream({
-      model: requestedModel,
-      messages: [
-        { role: "system", content: systemPrompt },
-        ...recentHistory,
-        { role: "user", content: message },
-      ],
-      signal: request.signal,
-    }).then(
-      (value) => ({ ok: true as const, value }),
-      (error: unknown) => ({ ok: false as const, error })
-    ),
-  ]);
+  const openRouterPromise = requestOpenRouterStream({
+    model: requestedModel,
+    messages: [
+      { role: "system", content: systemPrompt },
+      ...recentHistory,
+      { role: "user", content: message },
+    ],
+    signal: request.signal,
+  }).then(
+    (value) => ({ ok: true as const, value }),
+    (error: unknown) => ({ ok: false as const, error })
+  );
 
-  if (userMsgResult.error) {
-    console.error("[api/chat] save user message error:", userMsgResult.error.message);
-    if (llmSettled.ok) {
-      void llmSettled.value.response.body?.cancel().catch(() => {});
+  let llmSettled:
+    | { ok: true; value: { response: Response; usedModel: string } }
+    | { ok: false; error: unknown };
+
+  if (user) {
+    const [userMsgResult, settled] = await Promise.all([
+      supabase.from("chat_messages").insert({
+        session_id: sessionId,
+        user_id: user.id,
+        role: "user",
+        content: message,
+        sources: [],
+        model: requestedModel,
+      }),
+      openRouterPromise,
+    ]);
+    llmSettled = settled;
+
+    if (userMsgResult.error) {
+      console.error("[api/chat] save user message error:", userMsgResult.error.message);
+      if (llmSettled.ok) {
+        void llmSettled.value.response.body?.cancel().catch(() => {});
+      }
+      return NextResponse.json({ error: "Failed to save your message." }, { status: 500 });
     }
-    return NextResponse.json({ error: "Failed to save your message." }, { status: 500 });
+  } else {
+    llmSettled = await openRouterPromise;
   }
 
   if (!llmSettled.ok) {
@@ -217,15 +319,43 @@ export async function POST(request: Request) {
         try {
           controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
         } catch {
-          // Stream already closed/cancelled by client
+          // Stream already closed by client
         }
       };
 
-      sendEvent({ type: "meta", sessionId, usedModel, sources });
+      sendEvent({
+        type: "meta",
+        sessionId: sessionId || null,
+        isGuest,
+        usedModel,
+        sources,
+        confidence: retrieval.confidence,
+        suggestedCard: retrieval.suggestedCard,
+        remainingRequests: rate.remaining,
+      });
 
       let assistantContent = "";
+      let emittedLength = 0;
       let buffer = "";
       let hadStreamError = false;
+
+      // Hold back the tail if it looks like the start of <<<FOLLOWUPS>>>
+      const flushVisibleDelta = () => {
+        const markerIdx = assistantContent.indexOf("<<<FOLLOWUPS");
+        let safeEnd: number;
+        if (markerIdx >= 0) {
+          safeEnd = markerIdx;
+        } else {
+          // Keep up to 14 trailing chars buffered in case "<<<FOLLOWUPS" spans chunks
+          safeEnd = Math.max(emittedLength, assistantContent.length - 14);
+        }
+
+        if (safeEnd > emittedLength) {
+          const piece = assistantContent.slice(emittedLength, safeEnd);
+          emittedLength = safeEnd;
+          sendEvent({ type: "delta", content: piece });
+        }
+      };
 
       const processLine = (rawLine: string) => {
         const line = rawLine.trim();
@@ -250,10 +380,10 @@ export async function POST(request: Request) {
           const delta = parsed.choices?.[0]?.delta?.content;
           if (delta) {
             assistantContent += delta;
-            sendEvent({ type: "delta", content: delta });
+            flushVisibleDelta();
           }
         } catch {
-          // Ignore non-JSON keepalive comments or partial lines
+          // Ignore keepalive comments
         }
       };
 
@@ -271,45 +401,74 @@ export async function POST(request: Request) {
           }
         }
 
-        // Flush any remaining decoded bytes / trailing line without newline
         buffer += decoder.decode();
         if (buffer.trim()) {
           processLine(buffer);
         }
 
-        const trimmedContent = assistantContent.trim();
-        if (hadStreamError && !trimmedContent) {
+        const { cleanContent, followUps } = extractFollowUps(assistantContent);
+        if (hadStreamError && !cleanContent) {
           return;
         }
 
         const finalText =
-          trimmedContent ||
+          cleanContent ||
           "I couldn't generate a response right now. Please try again in a moment.";
 
-        const [insertRes, updateRes] = await Promise.all([
-          supabase.from("chat_messages").insert({
-            session_id: sessionId,
-            user_id: user.id,
-            role: "assistant",
-            content: finalText,
-            sources,
-            model: usedModel,
-          }),
-          supabase
-            .from("chat_sessions")
-            .update({ model: usedModel, updated_at: new Date().toISOString() })
-            .eq("id", sessionId)
-            .eq("user_id", user.id),
-        ]);
-
-        if (insertRes.error) {
-          console.error("[api/chat] save assistant message error:", insertRes.error.message);
-        }
-        if (updateRes.error) {
-          console.error("[api/chat] update session error:", updateRes.error.message);
+        // Emit any remaining buffered visible characters before <<<FOLLOWUPS>>>
+        if (finalText.length > emittedLength) {
+          sendEvent({ type: "delta", content: finalText.slice(emittedLength) });
+          emittedLength = finalText.length;
         }
 
-        sendEvent({ type: "done", sessionId, usedModel });
+        const finalFollowUps =
+          followUps.length > 0
+            ? followUps
+            : getFallbackFollowUps(category || retrieval.detectedCategoryHint);
+
+        let savedMessageId: string | null = null;
+
+        if (user && sessionId) {
+          const [insertRes, updateRes] = await Promise.all([
+            supabase
+              .from("chat_messages")
+              .insert({
+                session_id: sessionId,
+                user_id: user.id,
+                role: "assistant",
+                content: finalText,
+                sources,
+                model: usedModel,
+              })
+              .select("id")
+              .single(),
+            supabase
+              .from("chat_sessions")
+              .update({ model: usedModel, updated_at: new Date().toISOString() })
+              .eq("id", sessionId)
+              .eq("user_id", user.id),
+          ]);
+
+          if (insertRes.error) {
+            console.error("[api/chat] save assistant message error:", insertRes.error.message);
+          } else {
+            savedMessageId = insertRes.data?.id ?? null;
+          }
+          if (updateRes.error) {
+            console.error("[api/chat] update session error:", updateRes.error.message);
+          }
+        }
+
+        sendEvent({
+          type: "done",
+          sessionId: sessionId || null,
+          messageId: savedMessageId,
+          usedModel,
+          confidence: retrieval.confidence,
+          followUps: finalFollowUps,
+          suggestedCard: retrieval.suggestedCard,
+          cleanContent: finalText,
+        });
       } catch (err) {
         if (!request.signal.aborted) {
           console.error("[api/chat] stream read error:", err);

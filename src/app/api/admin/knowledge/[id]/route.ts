@@ -1,12 +1,14 @@
 import { NextResponse } from "next/server";
 import { requireOwnerContext } from "@/lib/auth-guard";
 import { KNOWLEDGE_CATEGORIES } from "@/lib/constants";
+import { syncKnowledgeChunks } from "@/lib/knowledge-sync";
 import { isValidUuid, parseJsonObject } from "@/lib/security";
 
 const VALID_CATEGORIES = new Set<string>(KNOWLEDGE_CATEGORIES.map((c) => c.value));
 const MAX_TITLE_CHARS = 200;
 const MAX_SOURCE_LABEL_CHARS = 150;
-const MAX_CONTENT_CHARS = 20_000;
+const MAX_SOURCE_URL_CHARS = 300;
+const MAX_CONTENT_CHARS = 40_000;
 
 export async function PATCH(
   request: Request,
@@ -31,6 +33,8 @@ export async function PATCH(
   }
 
   const updates: Record<string, unknown> = {};
+  let needsChunkSync = false;
+
   if (typeof body.title === "string") {
     const trimmed = body.title.trim();
     if (!trimmed || trimmed.length > MAX_TITLE_CHARS) {
@@ -40,6 +44,7 @@ export async function PATCH(
       );
     }
     updates.title = trimmed;
+    needsChunkSync = true;
   }
   if (typeof body.content === "string") {
     const trimmed = body.content.trim();
@@ -50,6 +55,7 @@ export async function PATCH(
       );
     }
     updates.content = trimmed;
+    needsChunkSync = true;
   }
   if (typeof body.sourceLabel === "string") {
     const trimmed = body.sourceLabel.trim() || "Jain University FET Handbook";
@@ -60,6 +66,28 @@ export async function PATCH(
       );
     }
     updates.source_label = trimmed;
+  }
+  if (typeof body.sourceUrl === "string") {
+    const trimmed = body.sourceUrl.trim();
+    if (!trimmed) {
+      updates.source_url = "";
+    } else {
+      if (trimmed.length > MAX_SOURCE_URL_CHARS) {
+        return NextResponse.json(
+          { error: `Source URL must be at most ${MAX_SOURCE_URL_CHARS} characters.` },
+          { status: 400 }
+        );
+      }
+      try {
+        const parsed = new URL(trimmed);
+        if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+          return NextResponse.json({ error: "Source URL must use http or https." }, { status: 400 });
+        }
+        updates.source_url = parsed.toString();
+      } catch {
+        return NextResponse.json({ error: "Invalid Source URL." }, { status: 400 });
+      }
+    }
   }
   if (typeof body.isPublished === "boolean") {
     updates.is_published = body.isPublished;
@@ -80,7 +108,9 @@ export async function PATCH(
     .from("knowledge_documents")
     .update(updates)
     .eq("id", id)
-    .select("id, title, category, content, source_label, is_published, created_at, updated_at")
+    .select(
+      "id, title, category, content, source_label, source_url, is_published, created_at, updated_at"
+    )
     .maybeSingle();
 
   if (error) {
@@ -92,7 +122,16 @@ export async function PATCH(
     return NextResponse.json({ error: "Knowledge document not found." }, { status: 404 });
   }
 
-  return NextResponse.json({ document: data });
+  let chunkMeta: { chunkCount?: number; embeddedCount?: number } = {};
+  if (needsChunkSync) {
+    chunkMeta = await syncKnowledgeChunks(ctx.supabase, {
+      id: data.id,
+      title: data.title,
+      content: data.content,
+    });
+  }
+
+  return NextResponse.json({ document: data, ...chunkMeta });
 }
 
 export async function DELETE(
