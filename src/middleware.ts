@@ -75,23 +75,29 @@ export async function middleware(request: NextRequest) {
   }
 
   // Strictly protect Owner-only Admin routes across edge, server component, API, and RLS
-  if (isAdminApi) {
+  if (isAdminApi || isAdminPage) {
     if (!user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
-    if (!isConfiguredOwnerEmail(user.email)) {
-      return NextResponse.json(
-        { error: "Forbidden: Owner access required" },
-        { status: 403 }
-      );
-    }
-  } else if (isAdminPage) {
-    if (!user) {
+      if (isAdminApi) {
+        return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+      }
       const loginUrl = request.nextUrl.clone();
       loginUrl.pathname = "/login";
       return NextResponse.redirect(loginUrl);
     }
-    if (!isConfiguredOwnerEmail(user.email)) {
+
+    let isOwner = isConfiguredOwnerEmail(user.email);
+    if (!isOwner) {
+      const { data: dbIsOwner } = await supabase.rpc("is_owner");
+      isOwner = dbIsOwner === true;
+    }
+
+    if (!isOwner) {
+      if (isAdminApi) {
+        return NextResponse.json(
+          { error: "Forbidden: Owner access required" },
+          { status: 403 }
+        );
+      }
       const homeUrl = request.nextUrl.clone();
       homeUrl.pathname = "/";
       return NextResponse.redirect(homeUrl);

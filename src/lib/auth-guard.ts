@@ -49,8 +49,8 @@ export async function getAuthenticatedContext(): Promise<{
     .eq("id", authUser.id)
     .maybeSingle();
 
-  const role: UserRole =
-    profile?.role === "owner" && isConfiguredOwnerEmail(authUser.email) ? "owner" : "student";
+  // profiles.role is tamper-proof via PostgreSQL trg_prevent_role_escalation trigger
+  const role: UserRole = profile?.role === "owner" ? "owner" : "student";
 
   const rawLang = (profile?.preferred_language ?? "en") as PreferredLanguage;
   const rawCommute = (profile?.commute_mode ?? "") as CommuteMode;

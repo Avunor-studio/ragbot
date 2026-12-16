@@ -4,9 +4,14 @@ const UUID_REGEX =
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export function isConfiguredOwnerEmail(email: string | undefined | null): boolean {
-  const ownerEmail = (process.env.OWNER_EMAIL ?? "").trim().toLowerCase();
-  if (!ownerEmail || !email) return false;
-  return email.trim().toLowerCase() === ownerEmail;
+  if (!email) return false;
+  const raw = [process.env.OWNER_EMAIL ?? "", process.env.OWNER_EMAILS ?? ""]
+    .join(",")
+    .split(",")
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
+  if (raw.length === 0) return false;
+  return raw.includes(email.trim().toLowerCase());
 }
 
 export function isValidUuid(value: string | undefined | null): value is string {

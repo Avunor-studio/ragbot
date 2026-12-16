@@ -1,5 +1,4 @@
 import { NextResponse } from "next/server";
-import { isConfiguredOwnerEmail } from "@/lib/auth-guard";
 import { checkPersistentRateLimit } from "@/lib/rate-limit";
 import { getClientIp, isValidEmail, parseJsonObject } from "@/lib/security";
 import { createSupabaseServerClient } from "@/lib/supabase-server";
@@ -55,8 +54,7 @@ export async function POST(request: Request) {
       .eq("id", data.user.id)
       .maybeSingle();
 
-    const role =
-      profile?.role === "owner" && isConfiguredOwnerEmail(data.user.email) ? "owner" : "student";
+    const role = profile?.role === "owner" ? "owner" : "student";
 
     return NextResponse.json({
       user: {
